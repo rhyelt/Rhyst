@@ -58,6 +58,19 @@ Enable with `use: name.rhl`. `standard` is always on.
     bytes. `get_int` is unsigned for 1, 2 and 4 and signed for 8; 8 bytes that don't fit a 63-bit int are an error.
   - `slice_bytes: b, from, to`, `text_of: b` (a fail value if not UTF-8)
   - `read_bytes: path`, `write_bytes: path, b` (also in `storage`)
+- `gui`: one window, drawn into each frame. Linux uses X11 (XWayland on Wayland), Windows uses Win32. See `examples/gui.rhy`.
+  - window: `window: title, width, height`, `window_open:`, `frame:` (shows what was drawn, reads input, waits for the next
+    frame), `close_window:`, `window_title: text`, `window_width:`, `window_height:`
+  - drawing: `fill: color`, `rect: x, y, w, h, color`, `circle: x, y, radius, color`, `line: x1, y1, x2, y2, color, thickness`,
+    `triangle: x1, y1, x2, y2, x3, y3, color`, `pixel: x, y, color`, `label: x, y, text, color, size`, `text_width: text, size`,
+    `image: x, y, path` (.bmp), `screenshot: path` (saves a .bmp)
+  - widgets, called every frame: `button: x, y, w, h, text` is true when clicked, `checkbox: x, y, text, on`,
+    `slider: x, y, w, value, min, max` and `textbox: x, y, w, text` return the new value
+  - input: `mouse_x:`, `mouse_y:`, `mouse_down: button`, `clicked: button` (left by default), `scroll:`, `typed:`,
+    `key_down: key`, `key_pressed: key` (keys: letters, digits, space, enter, escape, backspace, tab, delete, up, down,
+    left, right, shift, ctrl, alt)
+  - colors are names like `"green"` or hex like `"#ff8800"`
+  - `RHYST_GUI=headless` draws without opening a window, for tests
 - `bits`: bit_and bit_or bit_xor bit_not shift_left shift_right, on ints
 - `list`: sort reverse range pop keys values has
 - `storage`: files and folders. Each gives a fail value if it can't be done.

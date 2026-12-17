@@ -8,6 +8,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 
+mod gui;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
@@ -1346,7 +1347,6 @@ unsafe fn make_executable(c: &mut Ctx, p: V) -> V {
 // ---- other programs, and http ----
 #[cfg(windows)]
 use win::{http, run_process};
-#[cfg(not(windows))]
 unsafe fn environment(key: &str) -> Option<String> {
     let mut i = *(ARGV as *const usize) + 2;
     loop {
@@ -1803,6 +1803,7 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         150 => code_of(c, a[0]),
         151 => char_of(c, a[0]),
         310..=318 => bytes_op(c, op, &a),
+        400..=428 => gui::op(c, op, &a),
         320..=325 => bits_op(c, op, &a),
         244 => command(c, &a),
         300 => request(c, &a, false),

@@ -378,3 +378,56 @@ fn rhyst_can_write_an_executable() {
     assert_eq!(Command::new(dir.join("answer")).status().unwrap().code(), Some(42));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Draws with no window on screen (RHYST_GUI=headless) and checks the pixels in a screenshot.
+#[test]
+fn gui_library() {
+    if under_wine() {
+        return;
+    }
+    let (dir, d) = scratch("gui");
+    let src = dir.join("t.rhy");
+    fs::write(&src, format!(r##"use: console.rhl
+use: gui.rhl
+window: "t", 100, 80
+fill: "white"
+circle: 50, 40, 20, "#00ff00"
+rect: 0, 0, 10, 10, "#ff0000"
+pixel: 99, 79, "#0000ff"
+on= checkbox: 70, 60, "", true
+size= slider: 0, 60, 60, 500, 20, 150
+print:; screenshot: "{d}/a.bmp" | , on, size, clicked: | , window_width: | , window_height: |
+fill: "black"
+image: 0, 0, "{d}/a.bmp"
+print:; screenshot: "{d}/b.bmp"
+"##)).unwrap();
+    let out = Command::new(rhyst()).arg("run").arg(&src).env("RHYST_GUI", "headless").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).replace('\r', ""), "true, true, 150, false, 100, 80\ntrue\n", "{}", String::from_utf8_lossy(&out.stderr));
+    let a = fs::read(dir.join("a.bmp")).unwrap();
+    let at = |x: usize, y: usize| &a[54 + (y * 100 + x) * 4..][..3];
+    assert_eq!(at(50, 40), [0, 255, 0]);
+    assert_eq!(at(5, 5), [0, 0, 255]);
+    assert_eq!(at(99, 79), [255, 0, 0]);
+    assert_eq!(at(95, 5), [255, 255, 255]);
+    assert_eq!(a, fs::read(dir.join("b.bmp")).unwrap());
+
+    for (code, wanted) in [("fill: \"white\"", "there is no window yet"), ("window: \"t\", 10, 10\nfill: \"blurple\"", "'blurple' is not a color"), ("window: \"t\", 0, 10", "a window can't be 0 by 10")] {
+        fs::write(&src, format!("use: gui.rhl\n{code}\n")).unwrap();
+        let out = Command::new(rhyst()).arg("run").arg(&src).env("RHYST_GUI", "headless").output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(wanted), "{code}: {err}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Opens an actual window. CI's Windows machines have a desktop; Linux ones don't.
+#[cfg(windows)]
+#[test]
+fn gui_real_window() {
+    let (dir, _) = scratch("window");
+    let src = dir.join("t.rhy");
+    fs::write(&src, "use: console.rhl\nuse: gui.rhl\nwindow: \"t\", 200, 100\nfor: i, 1 to 5;\nfill: \"green\";\nframe:\nprint:; window_open:\nclose_window:\nprint:; window_open:\n").unwrap();
+    let out = Command::new(rhyst()).arg("run").arg(&src).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).replace('\r', ""), "true\nfalse\n", "{}", String::from_utf8_lossy(&out.stderr));
+    fs::remove_dir_all(&dir).unwrap();
+}

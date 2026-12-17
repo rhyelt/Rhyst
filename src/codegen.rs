@@ -52,9 +52,18 @@ const BUILTINS: &[(&str, &str, u32, usize, usize)] = &[
     ("title", "console", 291, 1, 1), ("beep", "console", 292, 0, 0),
     ("width", "console", 293, 0, 0), ("height", "console", 294, 0, 0), ("terminal", "console", 295, 0, 0),
     ("secret", "console", 296, 0, 1), ("confirm", "console", 297, 1, 1), ("rule", "console", 298, 0, 1),
+    ("window", "gui", 400, 1, 3), ("window_open", "gui", 401, 0, 0), ("frame", "gui", 402, 0, 0),
+    ("fill", "gui", 403, 1, 1), ("rect", "gui", 404, 5, 5), ("circle", "gui", 405, 4, 4),
+    ("line", "gui", 406, 5, 6), ("triangle", "gui", 407, 7, 7), ("pixel", "gui", 408, 3, 3), ("label", "gui", 409, 4, 5),
+    ("button", "gui", 410, 5, 5), ("checkbox", "gui", 411, 4, 4), ("slider", "gui", 412, 6, 6), ("textbox", "gui", 413, 4, 4),
+    ("image", "gui", 414, 3, 3), ("mouse_x", "gui", 415, 0, 0), ("mouse_y", "gui", 416, 0, 0),
+    ("mouse_down", "gui", 417, 0, 1), ("clicked", "gui", 418, 0, 1),
+    ("key_down", "gui", 419, 1, 1), ("key_pressed", "gui", 420, 1, 1), ("typed", "gui", 421, 0, 0), ("scroll", "gui", 422, 0, 0),
+    ("window_width", "gui", 423, 0, 0), ("window_height", "gui", 424, 0, 0), ("window_title", "gui", 425, 1, 1),
+    ("close_window", "gui", 426, 0, 0), ("screenshot", "gui", 427, 1, 1), ("text_width", "gui", 428, 1, 2),
     ("to_json", "json", 260, 1, 1), ("parse_json", "json", 261, 1, 1),
 ];
-pub const LIBS: &[&str] = &["standard", "console", "math", "text", "list", "file", "storage", "time", "random", "system", "http", "json", "bytes", "bits"];
+pub const LIBS: &[&str] = &["standard", "console", "math", "text", "list", "file", "storage", "time", "random", "system", "http", "json", "bytes", "bits", "gui"];
 
 pub fn closest_library(name: &str) -> Option<&'static str> {
     closest(name, LIBS.iter().copied())

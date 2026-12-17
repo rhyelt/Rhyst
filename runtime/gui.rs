@@ -1,0 +1,762 @@
+// gui.rhl: a window with a software-rendered canvas, drawing, input and a few widgets.
+// Everything is drawn here into a buffer of 0xRRGGBB pixels. The backends at the bottom only
+// open a window, report input and put the buffer on screen.
+use super::*;
+
+#[derive(Default)]
+struct Input {
+    mouse: (i64, i64),
+    down: [bool; 3],
+    clicked: [bool; 3],
+    scroll: i64,
+    held: Vec<String>,
+    pressed: Vec<String>,
+    typed: String,
+    closed: bool,
+}
+struct Gui {
+    w: i64,
+    h: i64,
+    px: Vec<u32>,
+    input: Input,
+    back: Option<backend::Window>, // None when running headless
+    next_frame: i64,
+    /// The text box that has the keyboard, and the slider being dragged, by position.
+    focus: Option<(i64, i64)>,
+    drag: Option<(i64, i64)>,
+}
+static mut GUI: Option<Gui> = None;
+
+unsafe fn gui(c: &Ctx) -> &'static mut Gui {
+    match GUI.as_mut() {
+        Some(g) => g,
+        None => c.err("there is no window yet. Open one first, like  window: \"My app\", 640, 480"),
+    }
+}
+unsafe fn num(c: &Ctx, v: V) -> i64 {
+    let Some((m, sc)) = as_num(v) else { wrong(c, v, format!("expected a number, got {}", type_name(v))) };
+    let p = 10i128.pow(sc.min(36));
+    let n = (m + if m < 0 { -p / 2 } else { p / 2 }) / p;
+    n.clamp(-1_000_000, 1_000_000) as i64
+}
+unsafe fn color(c: &Ctx, v: V) -> u32 {
+    let t = st(c, v);
+    if let Some(hex) = t.strip_prefix('#') {
+        if hex.len() == 6 {
+            if let Ok(n) = u32::from_str_radix(hex, 16) { return n }
+        }
+    }
+    match t {
+        "black" => 0x000000, "white" => 0xffffff, "red" => 0xe53935, "green" => 0x43a047, "blue" => 0x1e88e5,
+        "yellow" => 0xfdd835, "orange" => 0xfb8c00, "purple" => 0x8e24aa, "pink" => 0xec407a, "brown" => 0x795548,
+        "cyan" => 0x00bcd4, "magenta" => 0xd500f9, "gray" | "grey" => 0x9e9e9e,
+        "light_gray" | "light_grey" => 0xe0e0e0, "dark_gray" | "dark_grey" => 0x424242,
+        _ => c.err(&format!("'{}' is not a color. Use a hex color like \"#ff8800\", or black, white, red, green, blue, yellow, orange, purple, pink, brown, cyan, magenta, gray, light_gray, dark_gray", t)),
+    }
+}
+
+impl Gui {
+    fn blend(&mut self, x: i64, y: i64, color: u32, cover: u32) {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h || cover == 0 { return }
+        let p = &mut self.px[(y * self.w + x) as usize];
+        if cover >= 16 { *p = color; return }
+        let mix = |s: u32| (((color >> s & 255) * cover + (*p >> s & 255) * (16 - cover)) / 16) << s;
+        *p = mix(16) | mix(8) | mix(0);
+    }
+    fn rect(&mut self, x: i64, y: i64, w: i64, h: i64, color: u32) {
+        for row in y.max(0)..(y + h).min(self.h) {
+            let (a, b) = (x.max(0), (x + w).min(self.w));
+            if a < b { self.px[(row * self.w + a) as usize..(row * self.w + b) as usize].fill(color) }
+        }
+    }
+    /// Fills the pixels in a box for which `inside` holds, smoothing edges with 4x4 samples.
+    /// `inside` takes coordinates in eighths of a pixel.
+    fn shape(&mut self, x0: i64, y0: i64, x1: i64, y1: i64, color: u32, inside: impl Fn(i64, i64) -> bool) {
+        for y in y0.max(0)..=y1.min(self.h - 1) {
+            for x in x0.max(0)..=x1.min(self.w - 1) {
+                let mut n = 0;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        n += inside(x * 8 + sx * 2 + 1, y * 8 + sy * 2 + 1) as u32;
+                    }
+                }
+                self.blend(x, y, color, n);
+            }
+        }
+    }
+    fn circle(&mut self, cx: i64, cy: i64, r: i64, color: u32) {
+        let (ox, oy, rr) = (cx * 8 + 4, cy * 8 + 4, (r * 8) * (r * 8));
+        self.shape(cx - r, cy - r, cx + r, cy + r, color, |x, y| (x - ox) * (x - ox) + (y - oy) * (y - oy) <= rr);
+    }
+    fn line(&mut self, a: (i64, i64), b: (i64, i64), thick: i64, color: u32) {
+        let (ax, ay, bx, by) = (a.0 * 8 + 4, a.1 * 8 + 4, b.0 * 8 + 4, b.1 * 8 + 4);
+        let (dx, dy) = ((bx - ax) as i128, (by - ay) as i128);
+        let len = dx * dx + dy * dy;
+        let r = (thick.max(1) * 4) as i128;
+        let pad = thick / 2 + 1;
+        self.shape(a.0.min(b.0) - pad, a.1.min(b.1) - pad, a.0.max(b.0) + pad, a.1.max(b.1) + pad, color, |x, y| {
+            let (px, py) = ((x - ax) as i128, (y - ay) as i128);
+            let t = (px * dx + py * dy).clamp(0, len);
+            if len == 0 { return px * px + py * py <= r * r }
+            let (ex, ey) = (px * len - dx * t, py * len - dy * t);
+            ex * ex + ey * ey <= r * r * len * len
+        });
+    }
+    fn triangle(&mut self, p: [(i64, i64); 3], color: u32) {
+        let q = p.map(|(x, y)| (x * 8 + 4, y * 8 + 4));
+        let side = |a: (i64, i64), b: (i64, i64), x: i64, y: i64| (b.0 - a.0) as i128 * (y - a.1) as i128 - (b.1 - a.1) as i128 * (x - a.0) as i128;
+        let xs = p.map(|v| v.0);
+        let ys = p.map(|v| v.1);
+        self.shape(*xs.iter().min().unwrap(), *ys.iter().min().unwrap(), *xs.iter().max().unwrap(), *ys.iter().max().unwrap(), color, |x, y| {
+            let (u, v, w) = (side(q[0], q[1], x, y), side(q[1], q[2], x, y), side(q[2], q[0], x, y));
+            (u >= 0 && v >= 0 && w >= 0) || (u <= 0 && v <= 0 && w <= 0)
+        });
+    }
+    fn text(&mut self, x: i64, y: i64, t: &str, color: u32, size: i64) {
+        let s = scale(size);
+        let (mut cx, mut cy) = (x, y);
+        for ch in t.chars() {
+            if ch == '\n' { cx = x; cy += 10 * s; continue }
+            let glyph = match ch as u32 {
+                n @ 32..=126 => FONT[n as usize - 32],
+                _ => [0x7f, 0x41, 0x41, 0x41, 0x7f],
+            };
+            for (col, bits) in glyph.iter().enumerate() {
+                for row in 0..8 {
+                    if bits >> row & 1 == 1 { self.rect(cx + col as i64 * s, cy + row * s, s, s, color) }
+                }
+            }
+            cx += 6 * s;
+        }
+    }
+    fn over(&self, x: i64, y: i64, w: i64, h: i64) -> bool {
+        let (mx, my) = self.input.mouse;
+        mx >= x && my >= y && mx < x + w && my < y + h
+    }
+    fn outline(&mut self, x: i64, y: i64, w: i64, h: i64, color: u32) {
+        self.rect(x, y, w, 1, color);
+        self.rect(x, y + h - 1, w, 1, color);
+        self.rect(x, y, 1, h, color);
+        self.rect(x + w - 1, y, 1, h, color);
+    }
+}
+fn scale(size: i64) -> i64 { ((size + 4) / 8).clamp(1, 64) }
+fn text_width(t: &str, size: i64) -> i64 {
+    t.split('\n').map(|l| l.chars().count() as i64).max().unwrap_or(0) * 6 * scale(size)
+}
+
+unsafe fn button_index(c: &Ctx, a: &[V]) -> usize {
+    match a.first().map(|v| st(c, *v)) {
+        None | Some("left") => 0,
+        Some("middle") => 1,
+        Some("right") => 2,
+        Some(t) => c.err(&format!("'{}' is not a mouse button. Use left, middle or right", t)),
+    }
+}
+unsafe fn now_ns() -> i64 { let t = clock(1); t.0 * 1_000_000_000 + t.1 }
+
+pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
+    match op {
+        400 => {
+            let title = text(a[0]);
+            let (w, h) = (a.get(1).map_or(640, |v| num(c, *v)), a.get(2).map_or(480, |v| num(c, *v)));
+            if !(1..=16384).contains(&w) || !(1..=16384).contains(&h) { c.err(&format!("a window can't be {} by {} pixels", w, h)) }
+            if GUI.is_some() { c.err("a window is already open. A program has one window at a time") }
+            let back = if environment("RHYST_GUI").as_deref() == Some("headless") { None } else {
+                match backend::Window::open(&title, w, h) { Ok(b) => Some(b), Err(e) => c.err(&format!("can't open a window: {}", e)) }
+            };
+            GUI = Some(Gui { w, h, px: alloc::vec![0xffffff; (w * h) as usize], input: Input::default(), back, next_frame: 0, focus: None, drag: None });
+            TRUE
+        }
+        401 => b(GUI.as_ref().map_or(false, |g| !g.input.closed)),
+        402 => {
+            let g = gui(c);
+            let i = &mut g.input;
+            i.clicked = [false; 3];
+            i.scroll = 0;
+            i.pressed.clear();
+            i.typed.clear();
+            if !i.down[0] { g.drag = None }
+            if let Some(back) = g.back.as_mut() {
+                if !g.input.closed {
+                    back.present(&g.px, g.w, g.h);
+                    back.poll(&mut g.input);
+                    // About 60 frames a second.
+                    let now = now_ns();
+                    if g.next_frame > now {
+                        let wait = [0i64, (g.next_frame - now).min(50_000_000)];
+                        sys(35, wait.as_ptr() as usize, 0, 0, 0, 0, 0);
+                    }
+                    g.next_frame = now_ns().max(g.next_frame) + 16_600_000;
+                }
+            }
+            NONE
+        }
+        403 => { let col = color(c, a[0]); gui(c).px.fill(col); NONE }
+        404 => { let col = color(c, a[4]); gui(c).rect(num(c, a[0]), num(c, a[1]), num(c, a[2]), num(c, a[3]), col); NONE }
+        405 => { let col = color(c, a[3]); gui(c).circle(num(c, a[0]), num(c, a[1]), num(c, a[2]).clamp(0, 32768), col); NONE }
+        406 => {
+            let col = color(c, a[4]);
+            let thick = a.get(5).map_or(1, |v| num(c, *v)).clamp(1, 4096);
+            let p = [0, 1, 2, 3].map(|i| num(c, a[i]).clamp(-32768, 32768));
+            gui(c).line((p[0], p[1]), (p[2], p[3]), thick, col); NONE
+        }
+        407 => {
+            let col = color(c, a[6]);
+            let p = [0, 1, 2, 3, 4, 5].map(|i| num(c, a[i]).clamp(-32768, 32768));
+            gui(c).triangle([(p[0], p[1]), (p[2], p[3]), (p[4], p[5])], col); NONE
+        }
+        408 => { let col = color(c, a[2]); gui(c).blend(num(c, a[0]), num(c, a[1]), col, 16); NONE }
+        409 => {
+            let col = color(c, a[3]);
+            let size = a.get(4).map_or(16, |v| num(c, *v));
+            let t = text(a[2]);
+            gui(c).text(num(c, a[0]), num(c, a[1]), &t, col, size); NONE
+        }
+        410 => {
+            let (x, y, w, h) = (num(c, a[0]), num(c, a[1]), num(c, a[2]), num(c, a[3]));
+            let t = text(a[4]);
+            let g = gui(c);
+            let over = g.over(x, y, w, h);
+            g.rect(x, y, w, h, if over && g.input.down[0] { 0xbdbdbd } else if over { 0xd6d6d6 } else { 0xe8e8e8 });
+            g.outline(x, y, w, h, 0x757575);
+            g.text(x + (w - text_width(&t, 16)) / 2, y + (h - 14) / 2, &t, 0x212121, 16);
+            let hit = over && g.input.clicked[0];
+            if hit { g.input.clicked[0] = false }
+            b(hit)
+        }
+        411 => {
+            let (x, y) = (num(c, a[0]), num(c, a[1]));
+            let t = text(a[2]);
+            let mut on = !matches!(a[3], FALSE | NONE | 1);
+            let g = gui(c);
+            if g.over(x, y, 28 + text_width(&t, 16), 20) && g.input.clicked[0] { on = !on; g.input.clicked[0] = false }
+            g.rect(x, y, 20, 20, if on { 0x1e88e5 } else { 0xffffff });
+            g.outline(x, y, 20, 20, 0x757575);
+            if on {
+                g.line((x + 4, y + 10), (x + 8, y + 14), 3, 0xffffff);
+                g.line((x + 8, y + 14), (x + 15, y + 5), 3, 0xffffff);
+            }
+            g.text(x + 28, y + 3, &t, 0x212121, 16);
+            b(on)
+        }
+        412 => {
+            let (x, y, w) = (num(c, a[0]), num(c, a[1]), num(c, a[2]).max(20));
+            let (mut value, min, max) = (num(c, a[3]), num(c, a[4]), num(c, a[5]));
+            if min > max { c.err(&format!("slider: the smallest value {} is bigger than the largest {}", min, max)) }
+            let g = gui(c);
+            if g.input.clicked[0] && g.over(x, y, w, 20) { g.drag = Some((x, y)) }
+            if g.drag == Some((x, y)) {
+                let along = (g.input.mouse.0 - x - 10).clamp(0, w - 20);
+                value = min + (along * (max - min) + (w - 20) / 2) / (w - 20).max(1);
+            }
+            value = value.clamp(min, max);
+            let knob = x + 10 + if max > min { (value - min) * (w - 20) / (max - min) } else { 0 };
+            g.rect(x + 10, y + 8, w - 20, 4, 0xd6d6d6);
+            g.rect(x + 10, y + 8, knob - x - 10, 4, 0x1e88e5);
+            g.circle(knob, y + 10, 10, 0x1e88e5);
+            int(value)
+        }
+        413 => {
+            let (x, y, w) = (num(c, a[0]), num(c, a[1]), num(c, a[2]));
+            let mut t = text(a[3]);
+            let g = gui(c);
+            if g.input.clicked[0] {
+                if g.over(x, y, w, 28) { g.focus = Some((x, y)) } else if g.focus == Some((x, y)) { g.focus = None }
+            }
+            let focused = g.focus == Some((x, y));
+            if focused {
+                for ch in g.input.typed.chars() {
+                    if !ch.is_control() { t.push(ch) }
+                }
+                for k in &g.input.pressed {
+                    if k == "backspace" { t.pop(); }
+                }
+            }
+            g.rect(x, y, w, 28, 0xffffff);
+            g.outline(x, y, w, 28, if focused { 0x1e88e5 } else { 0x9e9e9e });
+            // Long text shows its end, where the typing happens.
+            let room = ((w - 16) / 12).max(0) as usize;
+            let shown: String = t.chars().skip(t.chars().count().saturating_sub(room)).collect();
+            g.text(x + 6, y + 7, &shown, 0x212121, 16);
+            if focused { g.rect(x + 7 + text_width(&shown, 16), y + 5, 2, 18, 0x1e88e5) }
+            c.str(&t)
+        }
+        414 => {
+            let (x, y) = (num(c, a[0]), num(c, a[1]));
+            let p = st(c, a[2]);
+            let z = path(c, a[2]);
+            let fd = sys(2, z.as_ptr() as usize, 0, 0, 0, 0, 0);
+            if fd < 0 { return c.fail(&format!("can't read {}{}", p, why(fd))) }
+            let d = read_fd(fd as usize);
+            sys(3, fd as usize, 0, 0, 0, 0, 0);
+            let bad = |c: &mut Ctx| c.fail(&format!("{} is not an uncompressed 24 or 32 bit .bmp picture", p));
+            if d.len() < 54 || &d[..2] != b"BM" { return bad(c) }
+            let word = |at: usize| i32::from_le_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]]) as i64;
+            let (start, w, h, bits, packing) = (word(10) as usize, word(18), word(22), d[28] as usize, word(30));
+            if !(bits == 24 || bits == 32) || !(packing == 0 || packing == 3) || !(1..=32768).contains(&w) || h == 0 || h.abs() > 32768 { return bad(c) }
+            let stride = (w as usize * bits / 8 + 3) & !3;
+            if d.len() < start + stride * h.unsigned_abs() as usize { return bad(c) }
+            let g = gui(c);
+            for row in 0..h.abs() {
+                let line = start + stride * if h > 0 { h - 1 - row } else { row } as usize;
+                for col in 0..w {
+                    let i = line + col as usize * bits / 8;
+                    g.blend(x + col, y + row, (d[i + 2] as u32) << 16 | (d[i + 1] as u32) << 8 | d[i] as u32, 16);
+                }
+            }
+            TRUE
+        }
+        415 => int(gui(c).input.mouse.0),
+        416 => int(gui(c).input.mouse.1),
+        417 => { let i = button_index(c, a); b(gui(c).input.down[i]) }
+        418 => { let i = button_index(c, a); b(gui(c).input.clicked[i]) }
+        419 => { let k = st(c, a[0]).to_lowercase(); b(gui(c).input.held.contains(&k)) }
+        420 => { let k = st(c, a[0]).to_lowercase(); b(gui(c).input.pressed.contains(&k)) }
+        421 => { let t = gui(c).input.typed.clone(); c.str(&t) }
+        422 => int(gui(c).input.scroll),
+        423 => int(gui(c).w),
+        424 => int(gui(c).h),
+        425 => {
+            let t = text(a[0]);
+            if let Some(back) = gui(c).back.as_mut() { back.title(&t) }
+            NONE
+        }
+        426 => {
+            if let Some(mut g) = GUI.take() {
+                if let Some(back) = g.back.as_mut() { back.close() }
+            }
+            NONE
+        }
+        427 => {
+            let g = gui(c);
+            let (w, h) = (g.w as u32, g.h as u32);
+            let mut o: Vec<u8> = Vec::with_capacity(54 + g.px.len() * 4);
+            o.extend_from_slice(b"BM");
+            for n in [54 + w * h * 4, 0, 54, 40, w, (-(h as i32)) as u32, 1 | 32 << 16, 0, w * h * 4, 2835, 2835, 0, 0] {
+                o.extend_from_slice(&n.to_le_bytes());
+            }
+            for p in &g.px { o.extend_from_slice(&p.to_le_bytes()) }
+            let z = path(c, a[0]);
+            let fd = sys(2, z.as_ptr() as usize, 0o1101, 0o644, 0, 0, 0);
+            if fd < 0 { return c.fail(&format!("can't write {}{}", s(a[0]), why(fd))) }
+            out(fd as usize, &o);
+            sys(3, fd as usize, 0, 0, 0, 0, 0);
+            TRUE
+        }
+        _ => {
+            let size = a.get(1).map_or(16, |v| num(c, *v));
+            int(text_width(&text(a[0]), size))
+        }
+    }
+}
+
+fn hold(i: &mut Input, key: String, down: bool) {
+    if down {
+        i.pressed.push(key.clone());
+        if !i.held.contains(&key) { i.held.push(key) }
+    } else {
+        i.held.retain(|k| *k != key)
+    }
+}
+
+// ---- Linux: the X11 protocol, spoken directly over its socket. Under Wayland this is XWayland. ----
+#[cfg(not(windows))]
+mod backend {
+    use super::*;
+    pub struct Window {
+        fd: usize,
+        id: u32,
+        gc: u32,
+        depth: u8,
+        max_request: usize,
+        delete: u32,
+        net_name: u32,
+        utf8: u32,
+        keys: Vec<u32>,
+        per_key: usize,
+        min_key: usize,
+        buf: Vec<u8>,
+        lost: bool,
+    }
+    fn u16at(d: &[u8], i: usize) -> u16 { u16::from_le_bytes([d[i], d[i + 1]]) }
+    fn u32at(d: &[u8], i: usize) -> u32 { u32::from_le_bytes([d[i], d[i + 1], d[i + 2], d[i + 3]]) }
+    fn words(o: &mut Vec<u8>, xs: &[u32]) { for x in xs { o.extend_from_slice(&x.to_le_bytes()) } }
+    unsafe fn send(fd: usize, mut d: &[u8]) -> bool {
+        while !d.is_empty() {
+            // MSG_NOSIGNAL: a display that went away must not kill the program.
+            let n = sys(44, fd, d.as_ptr() as usize, d.len(), 0x4000, 0, 0);
+            if n == -4 { continue }
+            if n <= 0 { return false }
+            d = &d[n as usize..];
+        }
+        true
+    }
+    unsafe fn recv(fd: usize, d: &mut [u8]) -> bool {
+        let mut got = 0;
+        while got < d.len() {
+            let n = sys(0, fd, d.as_mut_ptr() as usize + got, d.len() - got, 0, 0, 0);
+            if n == -4 { continue }
+            if n <= 0 { return false }
+            got += n as usize;
+        }
+        true
+    }
+    /// The key the display wants to see before it lets a program connect.
+    unsafe fn cookie(display: &str) -> Vec<u8> {
+        let Some(file) = environment("XAUTHORITY").or_else(|| Some(environment("HOME")? + "/.Xauthority")) else { return Vec::new() };
+        let z = file + "\0";
+        let fd = sys(2, z.as_ptr() as usize, 0, 0, 0, 0, 0);
+        if fd < 0 { return Vec::new() }
+        let d = read_fd(fd as usize);
+        sys(3, fd as usize, 0, 0, 0, 0, 0);
+        let mut i = 0;
+        let field = |i: &mut usize| -> Option<Vec<u8>> {
+            let n = u16::from_be_bytes([*d.get(*i)?, *d.get(*i + 1)?]) as usize;
+            let v = d.get(*i + 2..*i + 2 + n)?.to_vec();
+            *i += 2 + n;
+            Some(v)
+        };
+        loop {
+            i += 2;
+            let (Some(_), Some(number), Some(name), Some(data)) = (field(&mut i), field(&mut i), field(&mut i), field(&mut i)) else { return Vec::new() };
+            if name == b"MIT-MAGIC-COOKIE-1" && (number.is_empty() || number == display.as_bytes()) { return data }
+        }
+    }
+    impl Window {
+        pub unsafe fn open(title: &str, w: i64, h: i64) -> Result<Window, String> {
+            let display = environment("DISPLAY").filter(|d| !d.is_empty()).ok_or("no display was found. This needs a desktop session (X11, or Wayland with XWayland)")?;
+            let number = display.rsplit(':').next().unwrap_or("0").split('.').next().unwrap_or("0").to_string();
+            let fd = sys(41, 1, 1 | 0o2000000, 0, 0, 0, 0);
+            if fd < 0 { return Err("can't create a socket".to_string()) }
+            let fd = fd as usize;
+            let mut addr = alloc::vec![1u8, 0];
+            addr.extend_from_slice(format!("/tmp/.X11-unix/X{}", number).as_bytes());
+            addr.push(0);
+            if sys(42, fd, addr.as_ptr() as usize, addr.len(), 0, 0, 0) < 0 { return Err(format!("can't connect to display {}", display)) }
+            let key = cookie(&number);
+            let name: &[u8] = if key.is_empty() { b"" } else { b"MIT-MAGIC-COOKIE-1" };
+            let mut o = alloc::vec![b'l', 0, 11, 0, 0, 0];
+            o.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            o.extend_from_slice(&(key.len() as u16).to_le_bytes());
+            o.extend_from_slice(&[0, 0]);
+            for part in [name, &key[..]] {
+                o.extend_from_slice(part);
+                while o.len() % 4 != 0 { o.push(0) }
+            }
+            let mut head = [0u8; 8];
+            if !send(fd, &o) || !recv(fd, &mut head) { return Err("the display closed the connection".to_string()) }
+            let mut d = alloc::vec![0u8; u16at(&head, 6) as usize * 4];
+            if !recv(fd, &mut d) || head[0] != 1 { return Err(format!("display {} refused the connection", display)) }
+            let base = u32at(&d, 4);
+            let vendor = (u16at(&d, 16) as usize + 3) & !3;
+            let max_request = u16at(&d, 18) as usize * 4;
+            let formats = d[21] as usize;
+            let (min_key, max_key) = (d[26] as usize, d[27] as usize);
+            let screen = 32 + vendor + 8 * formats;
+            let root = u32at(&d, screen);
+            let depth = d[screen + 38];
+            if depth != 24 && depth != 32 { return Err(format!("the display uses {} bit color, and 24 is needed", depth)) }
+            let mut win = Window { fd, id: base, gc: base + 1, depth, max_request, delete: 0, net_name: 0, utf8: 0, keys: Vec::new(), per_key: 0, min_key, buf: Vec::new(), lost: false };
+            let protocols = win.atom("WM_PROTOCOLS")?;
+            win.delete = win.atom("WM_DELETE_WINDOW")?;
+            win.net_name = win.atom("_NET_WM_NAME")?;
+            win.utf8 = win.atom("UTF8_STRING")?;
+            let count = max_key - min_key + 1;
+            let ask = [101u8, 0, 2, 0, min_key as u8, count as u8, 0, 0];
+            let (first, rest) = win.ask(&ask)?;
+            win.per_key = first[1] as usize;
+            win.keys = rest.chunks_exact(4).map(|x| u32at(x, 0)).collect();
+            let mut o = alloc::vec![1u8, 0, 10, 0];
+            words(&mut o, &[win.id, root]);
+            for v in [0u16, 0, w as u16, h as u16, 0, 1] { o.extend_from_slice(&v.to_le_bytes()) }
+            words(&mut o, &[0, 0x802, 0xffffff, 1 | 2 | 4 | 8 | 0x40 | 0x20000 | 0x200000]);
+            o.extend_from_slice(&[55, 0, 4, 0]);
+            words(&mut o, &[win.gc, win.id, 0]);
+            // Closing the window sends a message instead of cutting the connection.
+            let delete = win.delete;
+            property(&mut o, win.id, protocols, 4, 32, &delete.to_le_bytes());
+            let mut hints = [0u32; 18];
+            hints[0] = 16 | 32;
+            hints[5] = w as u32; hints[6] = h as u32; hints[7] = w as u32; hints[8] = h as u32;
+            let mut raw = Vec::new();
+            words(&mut raw, &hints);
+            property(&mut o, win.id, 40, 41, 32, &raw);
+            property(&mut o, win.id, 39, 31, 8, title.as_bytes());
+            property(&mut o, win.id, win.net_name, win.utf8, 8, title.as_bytes());
+            o.extend_from_slice(&[8, 0, 2, 0]);
+            words(&mut o, &[win.id]);
+            if !send(fd, &o) { return Err("the display closed the connection".to_string()) }
+            Ok(win)
+        }
+        unsafe fn ask(&mut self, request: &[u8]) -> Result<([u8; 32], Vec<u8>), String> {
+            let lost = || "the display closed the connection".to_string();
+            if !send(self.fd, request) { return Err(lost()) }
+            loop {
+                let mut r = [0u8; 32];
+                if !recv(self.fd, &mut r) { return Err(lost()) }
+                if r[0] == 0 { return Err(format!("the display reported error {}", r[1])) }
+                if r[0] == 1 {
+                    let mut rest = alloc::vec![0u8; u32at(&r, 4) as usize * 4];
+                    if !recv(self.fd, &mut rest) { return Err(lost()) }
+                    return Ok((r, rest))
+                }
+            }
+        }
+        unsafe fn atom(&mut self, name: &str) -> Result<u32, String> {
+            let mut o = alloc::vec![16u8, 0];
+            o.extend_from_slice(&(2 + (name.len() as u16 + 3) / 4).to_le_bytes());
+            o.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            o.extend_from_slice(&[0, 0]);
+            o.extend_from_slice(name.as_bytes());
+            while o.len() % 4 != 0 { o.push(0) }
+            Ok(u32at(&self.ask(&o)?.0, 8))
+        }
+        pub unsafe fn title(&mut self, t: &str) {
+            let mut o = Vec::new();
+            property(&mut o, self.id, 39, 31, 8, t.as_bytes());
+            property(&mut o, self.id, self.net_name, self.utf8, 8, t.as_bytes());
+            send(self.fd, &o);
+        }
+        pub unsafe fn close(&mut self) { sys(3, self.fd, 0, 0, 0, 0, 0); }
+        pub unsafe fn present(&mut self, px: &[u32], w: i64, h: i64) {
+            if self.lost { return }
+            let rows = ((self.max_request - 24) / (w as usize * 4)).max(1);
+            let mut y = 0;
+            while y < h as usize {
+                let n = rows.min(h as usize - y);
+                let bytes = n * w as usize * 4;
+                self.buf.clear();
+                self.buf.extend_from_slice(&[72, 2]);
+                self.buf.extend_from_slice(&((6 + bytes / 4) as u16).to_le_bytes());
+                words(&mut self.buf, &[self.id, self.gc, w as u32 | (n as u32) << 16, (y as u32) << 16, (self.depth as u32) << 8]);
+                let part = &px[y * w as usize..(y + n) * w as usize];
+                self.buf.extend_from_slice(core::slice::from_raw_parts(part.as_ptr() as *const u8, bytes));
+                if !send(self.fd, &self.buf) { self.lost = true; return }
+                y += n;
+            }
+        }
+        fn keysym(&self, code: usize, column: usize) -> u32 {
+            self.keys.get((code - self.min_key) * self.per_key + column).copied().unwrap_or(0)
+        }
+        pub unsafe fn poll(&mut self, i: &mut Input) {
+            loop {
+                if self.lost { i.closed = true; return }
+                let mut p = [self.fd as u32, 1u32];
+                if sys(7, p.as_mut_ptr() as usize, 1, 0, 0, 0, 0) <= 0 { return }
+                let mut e = [0u8; 32];
+                if !recv(self.fd, &mut e) { self.lost = true; continue }
+                let pos = (u16at(&e, 24) as i16 as i64, u16at(&e, 26) as i16 as i64);
+                match e[0] & 0x7f {
+                    kind @ (2 | 3) => {
+                        let code = e[1] as usize;
+                        if code < self.min_key { continue }
+                        let sym = self.keysym(code, 0);
+                        if let Some(name) = key_name(sym) { hold(i, name, kind == 2) }
+                        if kind == 2 && u16at(&e, 28) & 0xc == 0 {
+                            let mut typed = self.keysym(code, (u16at(&e, 28) & 1) as usize);
+                            if typed == 0 { typed = sym }
+                            let n = match typed {
+                                0x20..=0x7e | 0xa0..=0xff => typed,
+                                0x0100_0000..=0x0110_ffff => typed - 0x0100_0000,
+                                _ => 0,
+                            };
+                            if let Some(ch) = char::from_u32(n).filter(|_| n != 0) { i.typed.push(ch) }
+                        }
+                    }
+                    kind @ (4 | 5) => {
+                        i.mouse = pos;
+                        match e[1] {
+                            b @ 1..=3 => {
+                                i.down[b as usize - 1] = kind == 4;
+                                if kind == 4 { i.clicked[b as usize - 1] = true }
+                            }
+                            4 if kind == 4 => i.scroll += 1,
+                            5 if kind == 4 => i.scroll -= 1,
+                            _ => {}
+                        }
+                    }
+                    6 => i.mouse = pos,
+                    10 => { i.held.clear(); i.down = [false; 3] }
+                    33 => if u32at(&e, 12) == self.delete { i.closed = true; self.close(); self.lost = true },
+                    1 | 35 => {
+                        let mut skip = alloc::vec![0u8; u32at(&e, 4) as usize * 4];
+                        recv(self.fd, &mut skip);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    fn property(o: &mut Vec<u8>, window: u32, name: u32, kind: u32, format: u8, data: &[u8]) {
+        let padded = (data.len() + 3) & !3;
+        o.extend_from_slice(&[18, 0]);
+        o.extend_from_slice(&((6 + padded / 4) as u16).to_le_bytes());
+        words(o, &[window, name, kind, format as u32, (data.len() / (format as usize / 8)) as u32]);
+        o.extend_from_slice(data);
+        o.resize(o.len() + padded - data.len(), 0);
+    }
+    fn key_name(sym: u32) -> Option<String> {
+        Some(match sym {
+            0x20 => "space".to_string(),
+            0x21..=0x7e => (sym as u8 as char).to_lowercase().to_string(),
+            0xff08 => "backspace".to_string(), 0xff09 => "tab".to_string(), 0xff0d | 0xff8d => "enter".to_string(),
+            0xff1b => "escape".to_string(), 0xffff => "delete".to_string(),
+            0xff51 => "left".to_string(), 0xff52 => "up".to_string(), 0xff53 => "right".to_string(), 0xff54 => "down".to_string(),
+            0xffe1 | 0xffe2 => "shift".to_string(), 0xffe3 | 0xffe4 => "ctrl".to_string(), 0xffe9 | 0xffea => "alt".to_string(),
+            _ => return None,
+        })
+    }
+}
+
+// ---- Windows: user32 for the window, gdi32 to put the pixels on it. ----
+#[cfg(windows)]
+mod backend {
+    use super::*;
+    use core::ffi::c_void;
+    type H = isize;
+    type Proc = unsafe extern "system" fn(H, u32, usize, isize) -> isize;
+    #[repr(C)]
+    struct Class {
+        size: u32, style: u32, proc_: Proc, class_extra: i32, window_extra: i32, instance: H,
+        icon: H, cursor: H, background: H, menu: *const u16, name: *const u16, small_icon: H,
+    }
+    #[link(name = "user32", kind = "raw-dylib")]
+    extern "system" {
+        fn RegisterClassExW(c: *const Class) -> u16;
+        fn CreateWindowExW(ex: u32, class: *const u16, title: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: H, menu: H, instance: H, param: *mut c_void) -> H;
+        fn DefWindowProcW(h: H, msg: u32, wp: usize, lp: isize) -> isize;
+        fn DestroyWindow(h: H) -> i32;
+        fn ShowWindow(h: H, how: i32) -> i32;
+        fn PeekMessageW(msg: *mut [u64; 6], h: H, min: u32, max: u32, remove: u32) -> i32;
+        fn TranslateMessage(msg: *const [u64; 6]) -> i32;
+        fn DispatchMessageW(msg: *const [u64; 6]) -> isize;
+        fn AdjustWindowRect(rect: *mut [i32; 4], style: u32, menu: i32) -> i32;
+        fn GetDC(h: H) -> H;
+        fn ReleaseDC(h: H, dc: H) -> i32;
+        fn ValidateRect(h: H, rect: *const c_void) -> i32;
+        fn SetWindowTextW(h: H, t: *const u16) -> i32;
+        fn LoadCursorW(instance: H, name: usize) -> H;
+        fn SetProcessDPIAware() -> i32;
+        fn SetCapture(h: H) -> H;
+        fn ReleaseCapture() -> i32;
+    }
+    #[link(name = "gdi32", kind = "raw-dylib")]
+    extern "system" {
+        fn StretchDIBits(dc: H, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32, bits: *const u32, info: *const [u32; 11], usage: u32, rop: u32) -> i32;
+    }
+    // What the window procedure has seen since the last poll.
+    static mut SEEN: Option<Input> = None;
+    static mut HIGH: u16 = 0;
+    fn utf16(t: &str) -> Vec<u16> { t.encode_utf16().chain([0]).collect() }
+    fn key_name(vk: usize) -> Option<String> {
+        Some(match vk {
+            0x30..=0x39 | 0x41..=0x5a => (vk as u8 as char).to_lowercase().to_string(),
+            0x20 => "space".to_string(), 0x08 => "backspace".to_string(), 0x09 => "tab".to_string(), 0x0d => "enter".to_string(),
+            0x1b => "escape".to_string(), 0x2e => "delete".to_string(),
+            0x25 => "left".to_string(), 0x26 => "up".to_string(), 0x27 => "right".to_string(), 0x28 => "down".to_string(),
+            0x10 => "shift".to_string(), 0x11 => "ctrl".to_string(), 0x12 => "alt".to_string(),
+            _ => return None,
+        })
+    }
+    unsafe extern "system" fn procedure(h: H, msg: u32, wp: usize, lp: isize) -> isize {
+        let Some(i) = SEEN.as_mut() else { return DefWindowProcW(h, msg, wp, lp) };
+        let pos = (lp as i16 as i64, (lp >> 16) as i16 as i64);
+        let mut button = |i: &mut Input, n: usize, down: bool| {
+            i.mouse = pos;
+            i.down[n] = down;
+            if down { i.clicked[n] = true; SetCapture(h); } else { ReleaseCapture(); }
+        };
+        match msg {
+            0x10 => { i.closed = true; DestroyWindow(h); return 0 }
+            0x0f => { ValidateRect(h, core::ptr::null()); return 0 }
+            0x08 => { i.held.clear(); i.down = [false; 3] }
+            0x100 => { if let Some(k) = key_name(wp) { hold(i, k, true) } }
+            0x101 => { if let Some(k) = key_name(wp) { hold(i, k, false) } }
+            0x102 => {
+                let u = wp as u16;
+                if (0xd800..0xdc00).contains(&u) { HIGH = u } else {
+                    let n = if (0xdc00..0xe000).contains(&u) { 0x10000 + ((HIGH as u32 - 0xd800) << 10) + (u as u32 - 0xdc00) } else { u as u32 };
+                    if let Some(ch) = char::from_u32(n).filter(|c| !c.is_control()) { i.typed.push(ch) }
+                }
+            }
+            0x200 => i.mouse = pos,
+            0x201 => button(i, 0, true),
+            0x202 => button(i, 0, false),
+            0x204 => button(i, 2, true),
+            0x205 => button(i, 2, false),
+            0x207 => button(i, 1, true),
+            0x208 => button(i, 1, false),
+            0x20a => i.scroll += ((wp >> 16) as i16 as i64).signum(),
+            _ => {}
+        }
+        DefWindowProcW(h, msg, wp, lp)
+    }
+    pub struct Window { h: H }
+    impl Window {
+        pub unsafe fn open(title: &str, w: i64, h: i64) -> Result<Window, String> {
+            SetProcessDPIAware();
+            let name = utf16("RhystWindow");
+            let class = Class {
+                size: core::mem::size_of::<Class>() as u32, style: 0, proc_: procedure, class_extra: 0, window_extra: 0, instance: 0,
+                icon: 0, cursor: LoadCursorW(0, 32512), background: 0, menu: core::ptr::null(), name: name.as_ptr(), small_icon: 0,
+            };
+            RegisterClassExW(&class);
+            SEEN = Some(Input::default());
+            let style = 0x00ca0000; // title bar, close and minimize, fixed size
+            let mut r = [0, 0, w as i32, h as i32];
+            AdjustWindowRect(&mut r, style, 0);
+            let win = CreateWindowExW(0, name.as_ptr(), utf16(title).as_ptr(), style, 0x80000000u32 as i32, 0x80000000u32 as i32, r[2] - r[0], r[3] - r[1], 0, 0, 0, core::ptr::null_mut());
+            if win == 0 { return Err("Windows did not create it. This needs a desktop session".to_string()) }
+            ShowWindow(win, 5);
+            Ok(Window { h: win })
+        }
+        pub unsafe fn title(&mut self, t: &str) { SetWindowTextW(self.h, utf16(t).as_ptr()); }
+        pub unsafe fn close(&mut self) { DestroyWindow(self.h); SEEN = None; }
+        pub unsafe fn present(&mut self, px: &[u32], w: i64, h: i64) {
+            let dc = GetDC(self.h);
+            let info: [u32; 11] = [40, w as u32, (-h as i32) as u32, 1 | 32 << 16, 0, 0, 0, 0, 0, 0, 0];
+            StretchDIBits(dc, 0, 0, w as i32, h as i32, 0, 0, w as i32, h as i32, px.as_ptr(), &info, 0, 0x00cc0020);
+            ReleaseDC(self.h, dc);
+        }
+        pub unsafe fn poll(&mut self, i: &mut Input) {
+            let mut msg = [0u64; 6];
+            while PeekMessageW(&mut msg, 0, 0, 0, 1) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if let Some(seen) = SEEN.as_mut() {
+                i.mouse = seen.mouse;
+                i.down = seen.down;
+                i.clicked = core::mem::take(&mut seen.clicked);
+                i.scroll = core::mem::take(&mut seen.scroll);
+                i.held = seen.held.clone();
+                i.pressed = core::mem::take(&mut seen.pressed);
+                i.typed = core::mem::take(&mut seen.typed);
+                i.closed = seen.closed;
+            }
+        }
+    }
+}
+
+// Classic 5x7 font for ASCII 32 to 126, one byte per column, lowest bit on top (from Adafruit GFX, BSD license).
+const FONT: [[u8; 5]; 95] = [
+    [0,0,0,0,0], [0,0,0x5f,0,0], [0,7,0,7,0], [0x14,0x7f,0x14,0x7f,0x14], [0x24,0x2a,0x7f,0x2a,0x12], [0x23,0x13,8,0x64,0x62],
+    [0x36,0x49,0x56,0x20,0x50], [0,8,7,3,0], [0,0x1c,0x22,0x41,0], [0,0x41,0x22,0x1c,0], [0x2a,0x1c,0x7f,0x1c,0x2a], [8,8,0x3e,8,8],
+    [0,0x80,0x70,0x30,0], [8,8,8,8,8], [0,0,0x60,0x60,0], [0x20,0x10,8,4,2],
+    [0x3e,0x51,0x49,0x45,0x3e], [0,0x42,0x7f,0x40,0], [0x72,0x49,0x49,0x49,0x46], [0x21,0x41,0x49,0x4d,0x33], [0x18,0x14,0x12,0x7f,0x10],
+    [0x27,0x45,0x45,0x45,0x39], [0x3c,0x4a,0x49,0x49,0x31], [0x41,0x21,0x11,9,7], [0x36,0x49,0x49,0x49,0x36], [0x46,0x49,0x49,0x29,0x1e],
+    [0,0,0x14,0,0], [0,0x40,0x34,0,0], [0,8,0x14,0x22,0x41], [0x14,0x14,0x14,0x14,0x14], [0,0x41,0x22,0x14,8], [2,1,0x59,9,6],
+    [0x3e,0x41,0x5d,0x59,0x4e], [0x7c,0x12,0x11,0x12,0x7c], [0x7f,0x49,0x49,0x49,0x36], [0x3e,0x41,0x41,0x41,0x22], [0x7f,0x41,0x41,0x41,0x3e],
+    [0x7f,0x49,0x49,0x49,0x41], [0x7f,9,9,9,1], [0x3e,0x41,0x41,0x51,0x73], [0x7f,8,8,8,0x7f], [0,0x41,0x7f,0x41,0], [0x20,0x40,0x41,0x3f,1],
+    [0x7f,8,0x14,0x22,0x41], [0x7f,0x40,0x40,0x40,0x40], [0x7f,2,0x1c,2,0x7f], [0x7f,4,8,0x10,0x7f], [0x3e,0x41,0x41,0x41,0x3e],
+    [0x7f,9,9,9,6], [0x3e,0x41,0x51,0x21,0x5e], [0x7f,9,0x19,0x29,0x46], [0x26,0x49,0x49,0x49,0x32], [3,1,0x7f,1,3], [0x3f,0x40,0x40,0x40,0x3f],
+    [0x1f,0x20,0x40,0x20,0x1f], [0x3f,0x40,0x38,0x40,0x3f], [0x63,0x14,8,0x14,0x63], [3,4,0x78,4,3], [0x61,0x59,0x49,0x4d,0x43],
+    [0,0x7f,0x41,0x41,0x41], [2,4,8,0x10,0x20], [0,0x41,0x41,0x41,0x7f], [4,2,1,2,4], [0x40,0x40,0x40,0x40,0x40], [0,3,7,8,0],
+    [0x20,0x54,0x54,0x78,0x40], [0x7f,0x28,0x44,0x44,0x38], [0x38,0x44,0x44,0x44,0x28], [0x38,0x44,0x44,0x28,0x7f], [0x38,0x54,0x54,0x54,0x18],
+    [0,8,0x7e,9,2], [0x18,0xa4,0xa4,0x9c,0x78], [0x7f,8,4,4,0x78], [0,0x44,0x7d,0x40,0], [0x20,0x40,0x40,0x3d,0], [0x7f,0x10,0x28,0x44,0],
+    [0,0x41,0x7f,0x40,0], [0x7c,4,0x78,4,0x78], [0x7c,8,4,4,0x78], [0x38,0x44,0x44,0x44,0x38], [0xfc,0x18,0x24,0x24,0x18],
+    [0x18,0x24,0x24,0x18,0xfc], [0x7c,8,4,4,8], [0x48,0x54,0x54,0x54,0x24], [4,4,0x3f,0x44,0x24], [0x3c,0x40,0x40,0x20,0x7c],
+    [0x1c,0x20,0x40,0x20,0x1c], [0x3c,0x40,0x30,0x40,0x3c], [0x44,0x28,0x10,0x28,0x44], [0x4c,0x90,0x90,0x90,0x7c], [0x44,0x64,0x54,0x4c,0x44],
+    [0,8,0x36,0x41,0], [0,0,0x77,0,0], [0,0x41,0x36,8,0], [2,1,2,4,2],
+];
