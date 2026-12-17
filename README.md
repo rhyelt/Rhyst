@@ -12,6 +12,8 @@ return:; fib:; n - 1 | + fib:; n - 2
 print:; fib: 32
 ```
 
+The full syntax is in [SYNTAX.md](SYNTAX.md).
+
 ## Install
 
 Download from [Releases](https://github.com/rhyelt/Rhyst/releases). Each is a single file with nothing to install.
