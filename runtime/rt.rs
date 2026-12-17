@@ -1368,7 +1368,8 @@ unsafe fn memfd(content: &[u8]) -> usize {
 /// Runs a program to completion, without a shell. Gives its exit code, stdout and stderr.
 /// Output goes to in-memory files, so neither stream can fill up and block the program.
 #[cfg(not(windows))]
-unsafe fn run_process(args: &[String], input: Option<&[u8]>) -> Result<(i64, Vec<u8>, Vec<u8>), String> {
+/// With `inherit`, the program writes straight to our output and error instead of being captured.
+unsafe fn run_process(args: &[String], input: Option<&[u8]>, inherit: bool) -> Result<(i64, Vec<u8>, Vec<u8>), String> {
     let name = &args[0];
     let runnable = |p: &str| {
         let z = String::from(p) + "\0";
@@ -1390,8 +1391,10 @@ unsafe fn run_process(args: &[String], input: Option<&[u8]>) -> Result<(i64, Vec
     let pid = sys(57, 0, 0, 0, 0, 0, 0);
     if pid == 0 {
         if let Some(i) = i { sys(33, i, 0, 0, 0, 0, 0); }
-        sys(33, o, 1, 0, 0, 0, 0);
-        sys(33, e, 2, 0, 0, 0, 0);
+        if !inherit {
+            sys(33, o, 1, 0, 0, 0, 0);
+            sys(33, e, 2, 0, 0, 0, 0);
+        }
         sys(59, program.as_ptr() as usize, argv.as_ptr() as usize, envp as usize, 0, 0, 0);
         sys(231, 127, 0, 0, 0, 0, 0);
     }
@@ -1425,7 +1428,7 @@ unsafe fn http(url: &str, post: Option<(&str, &[u8])>) -> Result<(i64, Vec<u8>),
     }
     args.push("--url".to_string());
     args.push(url.to_string());
-    let (code, mut body, err) = run_process(&args, Some(post.map_or(&b""[..], |p| p.1)))
+    let (code, mut body, err) = run_process(&args, Some(post.map_or(&b""[..], |p| p.1)), false)
         .map_err(|_| "http needs curl to be installed".to_string())?;
     if code != 0 {
         let why = String::from_utf8_lossy(&err);
@@ -1439,7 +1442,7 @@ unsafe fn http(url: &str, post: Option<(&str, &[u8])>) -> Result<(i64, Vec<u8>),
 unsafe fn command(c: &mut Ctx, a: &[V]) -> V {
     let args: Vec<String> = a.iter().map(|v| text(*v)).collect();
     if args.iter().any(|x| x.contains('\0')) { return c.fail("a command can't contain a zero character") }
-    match run_process(&args, None) {
+    match run_process(&args, None, false) {
         Err(e) => c.fail(&e),
         Ok((code, o, e)) => {
             let m = c.map();
@@ -1450,6 +1453,22 @@ unsafe fn command(c: &mut Ctx, a: &[V]) -> V {
         }
     }
 }
+unsafe fn launch(c: &mut Ctx, a: &[V]) -> V {
+    let args: Vec<String> = a.iter().map(|v| text(*v)).collect();
+    if args.iter().any(|x| x.contains('\0')) { return c.fail("a command can't contain a zero character") }
+    match run_process(&args, None, true) {
+        Err(e) => c.fail(&e),
+        Ok((code, _, _)) => int(code),
+    }
+}
+#[cfg(not(windows))]
+unsafe fn self_path() -> String {
+    let mut buf = [0u8; 4096];
+    let n = sys(89, "/proc/self/exe\0".as_ptr() as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0);
+    String::from_utf8_lossy(&buf[..n.max(0) as usize]).into_owned()
+}
+#[cfg(windows)]
+use win::self_path;
 unsafe fn request(c: &mut Ctx, a: &[V], posting: bool) -> V {
     let url = st(c, a[0]);
     let lower = url.to_ascii_lowercase();
@@ -1806,6 +1825,8 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         400..=459 => gui::op(c, op, &a),
         320..=325 => bits_op(c, op, &a),
         244 => command(c, &a),
+        245 => { let p = self_path(); c.str(&p) }
+        246 => launch(c, &a),
         300 => request(c, &a, false),
         301 => request(c, &a, true),
         185 => {

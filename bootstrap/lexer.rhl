@@ -1,0 +1,288 @@
+// Turns source text into tokens. A token is [kind, value, line]. //
+use: text.rhl
+use: system.rhl
+use: console.rhl
+
+FILE= ""
+FLINES= []
+OFFSET= 0
+CH= []
+N= 0
+
+define: file_error, l, m;
+  t= "";
+  count= len: FLINES;
+  k= l - 1;
+  if: k < 0;
+    k= 0;
+  end:
+  if: k < count;
+    t= trim: FLINES[k];
+  end:
+  error:; "error: " & m & "\n  --> " & FILE & ":" & l & "\n   |  " & t |;
+  exit: 1;
+  return: none
+end:
+
+define: at, i;
+  if: i >= N;
+    return: "";
+  end:
+  return: CH[i + 1]
+end:
+
+define: is_digit, ch;
+  if: ch == "";
+    return: false;
+  end:
+  c= code_of: ch;
+  return: c >= 48 and c <= 57
+end:
+
+define: is_alpha, ch;
+  if: ch == "";
+    return: false;
+  end:
+  c= code_of: ch;
+  if: c >= 65 and c <= 90;
+    return: true;
+  end:
+  if: c >= 97 and c <= 122;
+    return: true;
+  end:
+  if: c == 215 or c == 247;
+    return: false;
+  end:
+  return: c >= 192
+end:
+
+define: is_word_char, ch;
+  if: ch == "_";
+    return: true;
+  end:
+  a= is_alpha: ch;
+  if: a;
+    return: true;
+  end:
+  d= is_digit: ch;
+  return: d
+end:
+
+define: int_fits, s;
+  k= 0;
+  n= len: s;
+  while: k < n - 1 and s[k] == "0";
+    k= k + 1;
+  end:
+  digits= slice: s, k, n;
+  size= len: digits;
+  if: size < 19;
+    return: true;
+  end:
+  if: size > 19;
+    return: false;
+  end:
+  top= "4611686018427387904";
+  for: j, 0 to 18;
+    x= code_of: digits[j];
+    y= code_of: top[j];
+    if: x < y;
+      return: true;
+    end:
+    if: x > y;
+      return: false;
+    end:
+  end:
+  return: false
+end:
+
+define: escaped, ch;
+  if: ch == "n";
+    return: "\n";
+  end:
+  if: ch == "t";
+    return: "\t";
+  end:
+  if: ch == "r";
+    return: "\r";
+  end:
+  return: ch
+end:
+
+define: span, from, to;
+  parts= [];
+  k= from;
+  while: k < to;
+    push: parts, CH[k + 1];
+    k= k + 1;
+  end:
+  s= join: parts, "";
+  return: s
+end:
+
+define: lex, src;
+  global CH= split: src, "";
+  size= len: CH;
+  global N= size - 2;
+  i= 0;
+  line= 1;
+  depth= 0;
+  out= [];
+  while: i < N;
+    ch= at: i;
+    after= at: i + 1;
+    digit= is_digit: ch;
+    alpha= is_alpha: ch;
+    if: ch == "\n";
+      line= line + 1;
+      i= i + 1;
+      if: depth == 0;
+        push: out, ["newline", "", line - 1 + OFFSET];
+      end:
+    elif: ch == " " or ch == "\t" or ch == "\r";
+      i= i + 1;
+    elif: ch == "/" and after == "/";
+      i= i + 2;
+      while: i < N;
+        x= at: i;
+        if: x == "\n";
+          break;
+        end:
+        y= at: i + 1;
+        if: x == "/" and y == "/";
+          i= i + 2;
+          break;
+        end:
+        i= i + 1;
+      end:
+    elif: ch == "\"";
+      parts= [];
+      i= i + 1;
+      while: true;
+        x= at: i;
+        if: x == "\"";
+          break;
+        end:
+        if: x == "" or x == "\n";
+          file_error: line, "this text is missing its closing \"";
+        end:
+        if: x == "\\";
+          i= i + 1;
+          y= at: i;
+          e= escaped: y;
+          push: parts, e;
+        else;
+          push: parts, x;
+        end:
+        i= i + 1;
+      end:
+      i= i + 1;
+      s= join: parts, "";
+      push: out, ["str", s, line + OFFSET];
+    elif: digit;
+      start= i;
+      while: true;
+        x= at: i;
+        d= is_digit: x;
+        if: not d;
+          break;
+        end:
+        i= i + 1;
+      end:
+      x= at: i;
+      y= at: i + 1;
+      d= is_digit: y;
+      if: x == "." and d;
+        i= i + 1;
+        while: true;
+          x= at: i;
+          d= is_digit: x;
+          if: not d;
+            break;
+          end:
+          i= i + 1;
+        end:
+        s= span: start, i;
+        push: out, ["dec", s, line + OFFSET];
+      else;
+        s= span: start, i;
+        ok_size= int_fits: s;
+        if: not ok_size;
+          file_error:; line, s & " is too big for an int" |;
+        end:
+        v= number: s;
+        push: out, ["int", v, line + OFFSET];
+      end:
+    elif: alpha or ch == "_";
+      start= i;
+      while: true;
+        x= at: i;
+        d= is_word_char: x;
+        if: not d;
+          break;
+        end:
+        i= i + 1;
+      end:
+      w= span: start, i;
+      x= at: i;
+      y= at: i + 1;
+      if: x == ":";
+        i= i + 1;
+        if: w == "use";
+          start= i;
+          while: true;
+            x= at: i;
+            y= at: i + 1;
+            if: x == "\n" or x == ";" or x == "";
+              break;
+            end:
+            if: x == "/" and y == "/";
+              break;
+            end:
+            i= i + 1;
+          end:
+          name= span: start, i;
+          name= trim: name;
+          push: out, ["call", w, line + OFFSET];
+          push: out, ["str", name, line + OFFSET];
+        elif: y == ";";
+          i= i + 1;
+          push: out, ["nest", w, line + OFFSET];
+        else;
+          push: out, ["call", w, line + OFFSET];
+        end:
+      elif: x == "=" and y != "=";
+        i= i + 1;
+        push: out, ["assign", w, line + OFFSET];
+      else;
+        push: out, ["word", w, line + OFFSET];
+      end:
+    else;
+      two= ch & after;
+      o= "";
+      if: two == "==" or two == "!=" or two == "<=" or two == ">=";
+        o= two;
+      else;
+        known= contains: "+-*/%&<>,;|[]{}.=", ch;
+        if: not known;
+          file_error:; line, "unexpected character '" & ch & "'" |;
+        end:
+        o= ch;
+      end:
+      size= len: o;
+      i= i + size;
+      if: o == "[" or o == "{";
+        depth= depth + 1;
+      elif: o == "]" or o == "}";
+        depth= depth - 1;
+        if: depth < 0;
+          depth= 0;
+        end:
+      end:
+      push: out, ["op", o, line + OFFSET];
+    end:
+  end:
+  push: out, ["newline", "", line + OFFSET];
+  push: out, ["eof", "", line + OFFSET];
+  return: out
+end:

@@ -111,7 +111,9 @@ Enable with `use: name.rhl`. `standard` is always on.
 - `file`: append exists remove lines (older, all but `remove` are also in `storage`)
 - `time`: now clock sleep
 - `random`: random pick
-- `system`: args env exit run_command
+- `system`: args env exit run_command run_program self_path
+  - `code= run_program: "vim", "notes.txt"` runs a program on this terminal and gives its exit code. `self_path:` is the
+    path of the running program.
   - `r= run_command: "git", "status"` runs a program and waits for it. No shell is involved: each parameter is one
     argument. Gives `r.code`, `r.output` and `r.error`, or a fail value if the program can't be started.
 - `http`: get post
@@ -121,6 +123,20 @@ Enable with `use: name.rhl`. `standard` is always on.
 - `json`: to_json parse_json
 
 `use: mine.rhl` loads your own file from the same folder.
+
+## The compiler in Rhyst
+
+`bootstrap/` holds the Rhyst compiler written in Rhyst. It compiles itself:
+
+```sh
+rhyst build bootstrap/rhyst.rhy -o stage1       # the Rust compiler builds it
+./stage1 build bootstrap/rhyst.rhy -o stage2    # it builds itself
+./stage2 build bootstrap/rhyst.rhy -o stage3    # stage2 and stage3 are identical
+```
+
+It takes the runtime from its own executable, so it needs nothing else installed. Its output is byte for byte what
+the Rust compiler produces with the optimizer off (`RHYST_PLAIN=1`), which the tests check. The optimizer has not
+been ported to it yet.
 
 ## How it works
 

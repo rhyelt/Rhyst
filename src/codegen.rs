@@ -42,6 +42,7 @@ const BUILTINS: &[(&str, &str, u32, usize, usize)] = &[
     ("random", "random", 220, 2, 2), ("pick", "random", 221, 1, 1),
     ("args", "system", 240, 0, 0), ("env", "system", 241, 1, 1),
     ("exit", "system", 243, 1, 1), ("run_command", "system", 244, 1, 255),
+    ("self_path", "system", 245, 0, 0), ("run_program", "system", 246, 1, 255),
     ("get", "http", 300, 1, 1), ("post", "http", 301, 2, 3),
     ("print", "console", 100, 0, 255), ("input", "console", 242, 0, 1),
     ("put", "console", 280, 0, 255), ("error", "console", 281, 0, 255),
@@ -158,6 +159,11 @@ struct Gen<'a> {
     flagged: HashSet<String>,
 }
 
+/// RHYST_PLAIN=1 turns the optimizer off. The self-hosted compiler's output is compared against this.
+fn plain() -> bool {
+    std::env::var_os("RHYST_PLAIN").is_some()
+}
+
 pub fn compile(p: &Program, libs: HashSet<String>, loc: &dyn Fn(usize) -> String) -> R<(Vec<u8>, usize)> {
     let mut g = Gen {
         p, loc, libs,
@@ -165,7 +171,7 @@ pub fn compile(p: &Program, libs: HashSet<String>, loc: &dyn Fn(usize) -> String
         calls: vec![], code_addrs: vec![], stubs: HashMap::new(),
         globals: HashMap::new(), gflags: HashMap::new(),
         locals: HashMap::new(), lflags: HashMap::new(), nlocals: 0, in_func: false,
-        loops: vec![], exits: vec![], ints: native::infer(p), flagged: HashSet::new(),
+        loops: vec![], exits: vec![], ints: if plain() { HashSet::new() } else { native::infer(p) }, flagged: HashSet::new(),
     };
     fn flags(body: &[S], out: &mut HashSet<String>) {
         for s in body {
@@ -221,7 +227,9 @@ pub fn compile(p: &Program, libs: HashSet<String>, loc: &dyn Fn(usize) -> String
         }
     }
     // Small wrappers so built-ins can be the target of spawn:
-    for (name, argc) in g.stubs.clone() {
+    let mut stubs: Vec<(String, u32)> = g.stubs.clone().into_iter().collect();
+    stubs.sort();
+    for (name, argc) in stubs {
         addrs.insert(format!("spawn/{name}/{argc}"), g.code.len());
         let op = BUILTINS.iter().find(|b| b.0 == name).unwrap().2;
         g.prologue();
@@ -567,7 +575,7 @@ impl<'a> Gen<'a> {
     }
 
     fn stmt(&mut self, s: &S) -> R<()> {
-        let fast = self.loop_region(s);
+        let fast = if plain() { None } else { self.loop_region(s) };
         self.stmt_inner(s)?;
         if let Some(done) = fast {
             self.land(done);

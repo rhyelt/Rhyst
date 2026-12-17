@@ -6,6 +6,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --release
+      - name: Test the self-hosted compiler
+        run: |
+          ./target/release/rhyst build bootstrap/rhyst.rhy -o "$RUNNER_TEMP/stage1"
+          "$RUNNER_TEMP/stage1" build bootstrap/rhyst.rhy -o "$RUNNER_TEMP/rhyst-self"
+          RHYST_BIN="$RUNNER_TEMP/rhyst-self" cargo test --release
       - run: rustup target add x86_64-pc-windows-msvc
       - run: scripts/build-windows.sh
       - uses: actions/upload-artifact@v4
@@ -30,3 +35,13 @@ jobs:
       - name: Test the cross-compiled rhyst.exe that gets released
         run: RHYST_BIN="$(cygpath -m "$PWD")/dist/rhyst.exe" cargo test --release
         shell: bash
+      - name: Test the self-hosted compiler
+        run: |
+          dist/rhyst.exe build bootstrap/rhyst.rhy -o stage1.exe
+          ./stage1.exe build bootstrap/rhyst.rhy -o rhyst-self.exe
+          RHYST_BIN="$(cygpath -m "$PWD")/rhyst-self.exe" cargo test --release
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rhyst-self-windows
+          path: rhyst-self.exe

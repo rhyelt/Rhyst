@@ -102,7 +102,12 @@ unsafe fn take(h: H) -> Vec<u8> {
     all
 }
 /// Runs a program to completion, without a shell. Gives its exit code, stdout and stderr.
-pub unsafe fn run_process(args: &[String], _input: Option<&[u8]>) -> Result<(i64, Vec<u8>, Vec<u8>), String> {
+pub unsafe fn self_path() -> String {
+    let mut name = [0u16; 1024];
+    let n = GetModuleFileNameW(0, name.as_mut_ptr(), 1024) as usize;
+    String::from_utf16_lossy(&name[..n]).replace('\\', "/")
+}
+pub unsafe fn run_process(args: &[String], _input: Option<&[u8]>, inherit: bool) -> Result<(i64, Vec<u8>, Vec<u8>), String> {
     let name = &args[0];
     // Batch files are run by cmd.exe, which would interpret characters in the arguments as commands.
     let plain = name.trim_end_matches(|c| c == '.' || c == ' ').to_ascii_lowercase();
@@ -113,7 +118,7 @@ pub unsafe fn run_process(args: &[String], _input: Option<&[u8]>) -> Result<(i64
     let mut line = format!("\"{}\"", name.replace('/', "\\"));
     for a in &args[1..] { line.push(' '); quote(a, &mut line) }
     let mut line = utf16(&line);
-    let (o, e) = (scratch_file(), scratch_file());
+    let (o, e) = if inherit { (GetStdHandle(-11i32 as u32), GetStdHandle(-12i32 as u32)) } else { (scratch_file(), scratch_file()) };
     if o == -1 || e == -1 { return Err("can't create a temporary file".to_string()) }
     let mut startup = [0usize; 13];
     startup[0] = 104;
@@ -124,7 +129,7 @@ pub unsafe fn run_process(args: &[String], _input: Option<&[u8]>) -> Result<(i64
     let mut info = [0usize; 3];
     let null = core::ptr::null_mut();
     if CreateProcessW(core::ptr::null(), line.as_mut_ptr(), null, null, 1, 0, null, core::ptr::null(), startup.as_ptr(), info.as_mut_ptr()) == 0 {
-        CloseHandle(o); CloseHandle(e);
+        if !inherit { CloseHandle(o); CloseHandle(e); }
         return Err(format!("can't find a program called {}", name));
     }
     let process = info[0] as H;
@@ -133,6 +138,7 @@ pub unsafe fn run_process(args: &[String], _input: Option<&[u8]>) -> Result<(i64
     GetExitCodeProcess(process, &mut code);
     CloseHandle(process);
     CloseHandle(info[1] as H);
+    if inherit { return Ok((code as i32 as i64, Vec::new(), Vec::new())) }
     Ok((code as i32 as i64, take(o), take(e)))
 }
 /// Requests go through WinHTTP, which brings TLS and the system's certificates.

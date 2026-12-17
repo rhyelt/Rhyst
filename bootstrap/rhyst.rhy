@@ -1,0 +1,367 @@
+// The Rhyst compiler, written in Rhyst. //
+use: console.rhl
+use: text.rhl
+use: list.rhl
+use: bytes.rhl
+use: storage.rhl
+use: system.rhl
+use: random.rhl
+use: codegen.rhl
+
+VERSION= "0.4.0", cst
+ME= self_path: |
+WINDOWS= ends:; lower_case: ME | , ".exe" |
+HELP= "rhyst - the Rhyst compiler (self-hosted)\n\n  rhyst build app.rhy [-o name]                compile to a native executable\n  rhyst run app.rhy [args...]                compile and run\n  rhyst check app.rhy                        report errors without building\n  rhyst new myapp                            create a new project folder\n  rhyst test [dir]                           run every *_test.rhy\n  rhyst version | help"
+
+define: lower_case, s;
+  t= replace: s, ".EXE", ".exe";
+  return: t
+end:
+
+define: quit, m;
+  error: m;
+  exit: 1;
+  return: none
+end:
+
+define: clean, p;
+  if: WINDOWS;
+    q= replace: p, "\\", "/";
+    return: q;
+  end:
+  return: p
+end:
+
+define: folder_of, p;
+  parts= split: p, "/";
+  n= len: parts;
+  if: n == 1;
+    return: "";
+  end:
+  head= slice: parts, 0, n - 1;
+  d= join: head, "/";
+  return: d & "/"
+end:
+
+define: base_name, p;
+  parts= split: p, "/";
+  n= len: parts;
+  return: parts[n - 1]
+end:
+
+define: lines_of, src;
+  all= split: src, "\n";
+  n= len: all;
+  if: all[n - 1] == "";
+    pop: all;
+    n= n - 1;
+  end:
+  out= [];
+  for: l, all;
+    cr= ends: l, "\r";
+    if: cr;
+      size= len: l;
+      l= slice: l, 0, size - 1;
+    end:
+    push: out, l;
+  end:
+  return: out
+end:
+
+// Parses the file and everything it uses, and leaves the whole program in the code generator's globals. //
+define: load_program, path;
+  global ENTRY= path;
+  todo= [path];
+  seen= {};
+  mains= [];
+  while: true;
+    left= len: todo;
+    if: left == 0;
+      break;
+    end:
+    file= pop: todo;
+    if: seen[file] == none;
+      seen[file]= true;
+      src= read: file;
+      kind= type: src;
+      if: kind == "fail";
+        why= text: src;
+        why= replace: why, "fail: ", "";
+        quit:; "error: " & why |;
+      end:
+      bom= char_of: 65279;
+      marked= starts: src, bom;
+      if: marked;
+        size= len: src;
+        src= slice: src, 1, size;
+      end:
+      file_lines= lines_of: src;
+      offset= len: LINES;
+      n= 0;
+      for: l, file_lines;
+        n= n + 1;
+        trimmed= trim: l;
+        push: LINES, [file, n, trimmed];
+      end:
+      push: LINES, [file, n + 1, ""];
+      global FILE= file;
+      global FLINES= file_lines;
+      global OFFSET= offset;
+      tokens= lex: src;
+      p= parse: tokens;
+      for: u, p[0];
+        is_lib= ends: u, ".rhl";
+        if: not is_lib;
+          quit:; "error: libraries end in .rhl, got '" & u & "'\n  --> " & file |;
+        end:
+        size= len: u;
+        lib= slice: u, 0, size - 4;
+        builtin_lib= has: LIBRARIES, lib;
+        if: builtin_lib;
+          USED[lib]= true;
+        else;
+          dir= folder_of: file;
+          own= dir & u;
+          there= exists: own;
+          if: not there;
+            near= closest: lib, LIBRARIES;
+            names= join: LIBRARIES, ", ";
+            hint= "The built-in ones are: " & names;
+            if: near != none;
+              hint= "Did you mean " & near & ".rhl?";
+            end:
+            quit:; "error: there is no built-in library called " & u & ", and no file " & own & "\n" & hint & "\n  --> " & file |;
+          end:
+          push: todo, own;
+        end:
+      end:
+      for: f, p[1];
+        push: FUNC_LIST, f;
+      end:
+      for: s, p[2];
+        if: STRUCTS[s[0]] == none;
+          STRUCTS[s[0]]= s;
+        end:
+      end:
+      for: e, p[3];
+        push: ENUM_LIST, e;
+      end:
+      push: mains, p[4];
+    end:
+  end:
+  // Libraries' top-level code runs before the program's own. //
+  i= len: mains;
+  while: i > 0;
+    i= i - 1;
+    for: s, mains[i];
+      push: MAIN, s;
+    end:
+  end:
+  return: none
+end:
+
+define: compile, path;
+  load_program: path;
+  made= generate: |;
+  me= read_bytes: ME;
+  size= len: me;
+  offset= get_int: me, size - 32, 8;
+  out= slice_bytes: me, 0, offset;
+  add_bytes: out, made[0];
+  code_size= len: made[0];
+  add_int: out, offset, 8;
+  add_int: out, code_size, 8;
+  add_int: out, made[1], 8;
+  add_int: out, 362175613010, 8;
+  return: out
+end:
+
+define: save, image, out;
+  there= exists: out;
+  if: there;
+    delete_file: out;
+  end:
+  r= write_bytes: out, image;
+  kind= type: r;
+  if: kind == "fail";
+    why= text: r;
+    why= replace: why, "fail: ", "";
+    quit:; "error: " & why |;
+  end:
+  if: not WINDOWS;
+    make_executable: out;
+  end:
+  return: none
+end:
+
+define: temp_program;
+  dir= env: "TMPDIR";
+  if: WINDOWS;
+    dir= env: "TEMP";
+    if: dir == none;
+      dir= ".";
+    end:
+    dir= clean: dir;
+    n= random: 1, 999999999;
+    return: dir & "/rhyst-run-" & n & ".exe";
+  end:
+  if: dir == none or dir == "";
+    dir= "/tmp";
+  end:
+  n= random: 1, 999999999;
+  return: dir & "/rhyst-run-" & n
+end:
+
+define: execute, file, rest;
+  image= compile: file;
+  exe= temp_program: |;
+  save: image, exe;
+  code= 1;
+  count= len: rest;
+  if: count == 0;
+    code= run_program: exe;
+  elif: count == 1;
+    code= run_program: exe, rest[0];
+  elif: count == 2;
+    code= run_program: exe, rest[0], rest[1];
+  elif: count == 3;
+    code= run_program: exe, rest[0], rest[1], rest[2];
+  elif: count == 4;
+    code= run_program: exe, rest[0], rest[1], rest[2], rest[3];
+  elif: count == 5;
+    code= run_program: exe, rest[0], rest[1], rest[2], rest[3], rest[4];
+  elif: count == 6;
+    code= run_program: exe, rest[0], rest[1], rest[2], rest[3], rest[4], rest[5];
+  else;
+    delete_file: exe;
+    quit: "error: the self-hosted compiler passes up to 6 arguments to run. Use build, then run the program";
+  end:
+  delete_file: exe;
+  kind= type: code;
+  if: kind == "fail";
+    why= text: code;
+    quit:; "error: can't run program: " & why |;
+  end:
+  return: code
+end:
+
+define: build, given;
+  file= clean: given[1];
+  out= base_name: file;
+  dots= split: out, ".";
+  n= len: dots;
+  if: n > 1;
+    head= slice: dots, 0, n - 1;
+    out= join: head, ".";
+  end:
+  i= 2;
+  count= len: given;
+  while: i < count;
+    o= given[i];
+    if: o != "-o";
+      quit:; "error: unknown option " & o |;
+    end:
+    if: i + 1 >= count;
+      quit: "error: -o needs a name";
+    end:
+    out= clean: given[i + 1];
+    i= i + 2;
+  end:
+  if: WINDOWS;
+    name= base_name: out;
+    dotted= contains: name, ".";
+    if: not dotted;
+      out= out & ".exe";
+    end:
+  end:
+  rhy= ends: out, ".rhy";
+  rhl= ends: out, ".rhl";
+  if: out == file or rhy or rhl;
+    quit: "error: the output would overwrite the source file, choose another -o";
+  end:
+  image= compile: file;
+  save: image, out;
+  return: 0
+end:
+
+define: run_tests, dir;
+  names= list_folder: dir;
+  count= 0;
+  failed= 0;
+  for: name, names;
+    is_test= ends: name, "_test.rhy";
+    if: is_test;
+      count= count + 1;
+      path= dir & "/" & name;
+      if: dir == ".";
+        path= name;
+      end:
+      // A separate process, so one file's program state can't reach the next. //
+      code= run_program: ME, "run", path;
+      if: code == 0;
+        print:; "ok   " & path |;
+      else;
+        print:; "FAIL " & path |;
+        failed= failed + 1;
+      end:
+    end:
+  end:
+  print:; "" & count & " test file(s), " & failed & " failed" |;
+  if: failed > 0;
+    return: 1;
+  end:
+  return: 0
+end:
+
+define: cli, given;
+  count= len: given;
+  if: count == 0;
+    print: HELP;
+    return: 0;
+  end:
+  cmd= given[0];
+  if: cmd == "help";
+    print: HELP;
+    return: 0;
+  elif: cmd == "version";
+    print:; "rhyst " & VERSION & " (self-hosted)" |;
+    return: 0;
+  elif: cmd == "test";
+    dir= ".";
+    if: count > 1;
+      dir= clean: given[1];
+    end:
+    code= run_tests: dir;
+    return: code;
+  elif: cmd == "build" or cmd == "run" or cmd == "check" or cmd == "new";
+    if: count < 2;
+      quit:; "error: missing file name\n\n" & HELP |;
+    end:
+    file= clean: given[1];
+    if: cmd == "build";
+      code= build: given;
+      return: code;
+    elif: cmd == "run";
+      rest= slice: given, 2, count;
+      code= execute: file, rest;
+      return: code;
+    elif: cmd == "check";
+      compile: file;
+      return: 0;
+    end:
+    there= exists: file;
+    if: there;
+      quit:; "error: can't create " & file & ": it already exists" |;
+    end:
+    create_folder: file;
+    write:; file & "/main.rhy", "use: console.rhl\n\nrun:\nprint: \"Hello, World!\"\nend:\n" |;
+    print:; "created " & file & "/main.rhy" |;
+    return: 0;
+  end:
+  quit:; "error: unknown command '" & cmd & "'\n\n" & HELP |;
+  return: 1
+end:
+
+given= args: |
+code= cli: given
+exit: code
