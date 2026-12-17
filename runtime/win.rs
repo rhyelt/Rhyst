@@ -357,6 +357,12 @@ pub unsafe fn spawn(f: unsafe extern "sysv64" fn(usize), arg: usize, exited: usi
     0
 }
 
+pub unsafe fn stack_base() -> usize {
+    let base: usize;
+    asm!("mov {}, gs:[8]", out(reg) base); // StackBase, from the thread environment block
+    base
+}
+
 unsafe extern "system" fn main_thread(_: usize) -> u32 {
     let mut name = [0u16; 1024];
     GetModuleFileNameW(0, name.as_mut_ptr(), 1024);

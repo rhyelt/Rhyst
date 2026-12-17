@@ -596,7 +596,7 @@ unsafe extern "sysv64" fn task_main(t: *mut Task) -> ! {
     let marker = 0u8;
     let (top, limit) = if cfg!(windows) {
         let here = &marker as *const u8 as usize;
-        (here + 4096, here - (STACK - (2 << 20)))
+        (stack_base(), here - (STACK - (2 << 20)))
     } else { (t.stack + STACK, t.stack + (1 << 20)) };
     let mut c = Ctx::new(t.globals as *mut V, t.nglobals, top, limit);
     let mut d = &t.args[..];
@@ -631,13 +631,20 @@ unsafe extern "C" fn start_rs(sp: usize) -> ! {
     if p != 0x10000000 { die("can't map program code") }
     run_program(t[2] as usize)
 }
+/// Where this thread's stack ends, which is as far as the collector may scan.
+unsafe fn stack_base() -> usize {
+    #[cfg(windows)]
+    return win::stack_base();
+    #[cfg(not(windows))]
+    0
+}
 unsafe fn run_program(n: usize) -> ! {
     let globals = mmap(n * 8 + 8) as *mut V;
     for i in 0..n { *globals.add(i) = NONE }
     let marker = 0u8;
     let (stack, top, limit) = if cfg!(windows) {
         let here = &marker as *const u8 as usize;
-        (0, here + 4096, here - (STACK - (2 << 20)))
+        (0, stack_base(), here - (STACK - (2 << 20)))
     } else {
         let s = mmap(STACK);
         (s + STACK, s + STACK, s + (1 << 20))
