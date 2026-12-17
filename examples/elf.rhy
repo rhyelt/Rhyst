@@ -1,0 +1,43 @@
+// A Rhyst program that writes a Linux program from scratch: //
+// rhyst run examples/elf.rhy answer   then   ./answer; echo $?   prints 42 //
+use: console.rhl
+use: bytes.rhl
+use: storage.rhl
+use: system.rhl
+
+code= bytes: [191, 42, 0, 0, 0]
+add_bytes: code, [184, 60, 0, 0, 0, 15, 5]
+
+base= 4194304
+size= 120 + len: code
+out= bytes: [127, 69, 76, 70, 2, 1, 1]
+add_bytes:; out, bytes: 9
+add_int: out, 2, 2
+add_int: out, 62, 2
+add_int: out, 1, 4
+add_int: out, base + 120, 8
+add_int: out, 64, 8
+add_int: out, 0, 8
+add_int: out, 0, 4
+add_int: out, 64, 2
+add_int: out, 56, 2
+add_int: out, 1, 2
+add_bytes:; out, bytes: 6
+add_int: out, 1, 4
+add_int: out, 5, 4
+add_int: out, 0, 8
+add_int: out, base, 8
+add_int: out, base, 8
+add_int: out, size, 8
+add_int: out, size, 8
+add_int: out, 4096, 8
+add_bytes: out, code
+
+given= args:
+name= "answer"
+if:; len: given | > 0;
+name= given[0];
+end:
+write_bytes: name, out
+make_executable: name
+print:; "wrote", name, len: out

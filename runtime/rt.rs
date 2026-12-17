@@ -104,6 +104,8 @@ type V = u64;
 const NONE: V = 2; const FALSE: V = 4; const TRUE: V = 6;
 const STR: u64 = 1; const DEC: u64 = 2; const LIST: u64 = 3; const MAP: u64 = 4;
 const REC: u64 = 5; const FAIL: u64 = 6; const CHAN: u64 = 7; const BUF: u64 = 8;
+// Bytes keep their data in a RAW object, which the collector doesn't look inside.
+const BYTES: u64 = 9; const RAW: u64 = 10;
 // Header of an object the compiler freed. It stays in `objs` until the next sweep.
 const FREED: u64 = 0xff;
 const IMAX: i128 = (1 << 62) - 1;
@@ -182,7 +184,7 @@ impl Ctx {
             if x >= o + size || marked[i - 1] { continue }
             marked[i - 1] = true;
             let k = *(o as *const u64);
-            if k == STR || k == DEC || k == CHAN { continue }
+            if k == STR || k == DEC || k == CHAN || k == RAW { continue }
             for j in 2..size / 8 { work.push(*(o as *const usize).add(j)) }
         }
         let mut live = 0;
@@ -227,11 +229,36 @@ impl Ctx {
         }
         setw(w(l, 2), n, x); setw(l, 0, n as u64 + 1);
     }
+    unsafe fn bytes(&mut self, data: &[u8]) -> V {
+        let cap = data.len().max(16);
+        let buf = self.alloc(RAW, (cap + 7) / 8);
+        memcpy((buf as *mut u8).add(16), data.as_ptr(), data.len());
+        let v = self.alloc(BYTES, 4);
+        setw(v, 0, data.len() as u64); setw(v, 1, cap as u64); setw(v, 2, buf);
+        v
+    }
+    unsafe fn extend(&mut self, v: V, data: &[u8]) {
+        let (n, cap) = (w(v, 0) as usize, w(v, 1) as usize);
+        if n + data.len() > cap {
+            let grown = (n + data.len()).max(cap * 2);
+            let buf = self.alloc(RAW, (grown + 7) / 8);
+            memcpy((buf as *mut u8).add(16), raw(v).as_ptr(), n);
+            setw(v, 2, buf); setw(v, 1, grown as u64);
+        }
+        memcpy((w(v, 2) as *mut u8).add(16 + n), data.as_ptr(), data.len());
+        setw(v, 0, (n + data.len()) as u64);
+    }
     /// A deep copy of the lists, maps and records in `v`, marked read-only. What is already frozen is shared.
     unsafe fn freeze(&mut self, v: V, seen: &mut BTreeMap<V, V>) -> V {
         let k = kind(v);
-        if !matches!(k, LIST | MAP | REC) || is_frozen(v) { return v }
+        if !matches!(k, LIST | MAP | REC | BYTES) || is_frozen(v) { return v }
         if let Some(&done) = seen.get(&v) { return done }
+        if k == BYTES {
+            let new = self.bytes(raw(v));
+            setw(new, 3, 1);
+            seen.insert(v, new);
+            return new
+        }
         if k == REC {
             // A record is frozen when its field list is.
             let new = self.alloc(REC, 3);
@@ -310,6 +337,9 @@ unsafe fn s<'a>(v: V) -> &'a str {
 unsafe fn items<'a>(l: V) -> &'a [V] {
     core::slice::from_raw_parts((w(l, 2) as *const V).add(2), w(l, 0) as usize)
 }
+unsafe fn raw<'a>(v: V) -> &'a [u8] {
+    core::slice::from_raw_parts((w(v, 2) as *const u8).add(16), w(v, 0) as usize)
+}
 unsafe fn find(l: V, key: V) -> Option<usize> { items(l).iter().position(|&x| eq(x, key)) }
 static mut SEED: u64 = 0;
 /// Values that are `eq` must hash the same. Mutable keys (lists, maps, records) hash by kind only.
@@ -378,34 +408,57 @@ unsafe fn eq(a: V, b: V) -> bool {
     match (kind(a), kind(b)) {
         (STR, STR) => s(a) == s(b),
         (DEC, DEC) => as_num(a) == as_num(b),
-        (LIST, LIST) => items(a).len() == items(b).len() && items(a).iter().zip(items(b)).all(|(x, y)| eq(*x, *y)),
-        (MAP, MAP) => items(w(a, 0)).len() == items(w(b, 0)).len() && items(w(a, 0)).iter().enumerate()
-            .all(|(i, k)| mfind(b, *k).map_or(false, |j| eq(items(w(a, 1))[i], items(w(b, 1))[j]))),
-        (REC, REC) => s(w(a, 0)) == s(w(b, 0)) && eq(w(a, 2), w(b, 2)),
+        (BYTES, BYTES) => raw(a) == raw(b),
+        (LIST, LIST) | (MAP, MAP) | (REC, REC) => eq_in(a, b, &mut Vec::new()),
         _ => false,
     }
 }
-unsafe fn show(v: V, o: &mut String, quote: bool) {
+/// `open` holds the pairs already being compared: meeting one again means the two values loop the same way so far.
+unsafe fn eq_in(a: V, b: V, open: &mut Vec<(V, V)>) -> bool {
+    if a == b { return true }
+    let k = kind(a);
+    if k != kind(b) || !matches!(k, LIST | MAP | REC) { return eq(a, b) }
+    if open.contains(&(a, b)) { return true }
+    open.push((a, b));
+    let same = match k {
+        LIST => items(a).len() == items(b).len() && items(a).iter().zip(items(b)).all(|(x, y)| eq_in(*x, *y, open)),
+        MAP => items(w(a, 0)).len() == items(w(b, 0)).len() && items(w(a, 0)).iter().enumerate()
+            .all(|(i, k)| mfind(b, *k).map_or(false, |j| eq_in(items(w(a, 1))[i], items(w(b, 1))[j], open))),
+        _ => s(w(a, 0)) == s(w(b, 0)) && eq_in(w(a, 2), w(b, 2), open),
+    };
+    open.pop();
+    same
+}
+unsafe fn show(v: V, o: &mut String, quote: bool) { show_in(v, o, quote, &mut Vec::new()) }
+/// `open` holds the lists, maps and records being printed, so one that contains itself ends in `...`.
+unsafe fn show_in(v: V, o: &mut String, quote: bool, open: &mut Vec<V>) {
     if is_int(v) { o.push_str(&un(v).to_string()); return }
     match v { NONE => return o.push_str("none"), TRUE => return o.push_str("true"), FALSE => return o.push_str("false"), _ => {} }
-    match kind(v) {
+    let k = kind(v);
+    if matches!(k, LIST | MAP | REC) {
+        if open.contains(&v) { return o.push_str(match k { LIST => "[...]", MAP => "{...}", _ => "(...)" }) }
+        open.push(v);
+    }
+    match k {
         STR => if quote { o.push('"'); o.push_str(s(v)); o.push('"') } else { o.push_str(s(v)) },
         DEC => {
             let (m, sc) = as_num(v).unwrap();
-            let p = 10u128.pow(sc);
+            // Written from the digits: 10 to the power of the scale doesn't always fit in a number.
+            let digits = format!("{:0w$}", m.unsigned_abs(), w = sc as usize + 1);
+            let (whole, frac) = digits.split_at(digits.len() - sc as usize);
             if m < 0 { o.push('-') }
-            o.push_str(&format!("{}.{:0w$}", m.unsigned_abs() / p, m.unsigned_abs() % p, w = sc as usize));
+            o.push_str(whole); o.push('.'); o.push_str(frac);
         }
         LIST => {
             o.push('[');
-            for (i, x) in items(v).iter().enumerate() { if i > 0 { o.push_str(", ") } show(*x, o, true) }
+            for (i, x) in items(v).iter().enumerate() { if i > 0 { o.push_str(", ") } show_in(*x, o, true, open) }
             o.push(']');
         }
         MAP => {
             o.push('{');
             for (i, k) in items(w(v, 0)).iter().enumerate() {
                 if i > 0 { o.push_str(", ") }
-                show(*k, o, false); o.push_str(": "); show(items(w(v, 1))[i], o, true)
+                show_in(*k, o, false, open); o.push_str(": "); show_in(items(w(v, 1))[i], o, true, open)
             }
             o.push('}');
         }
@@ -416,15 +469,26 @@ unsafe fn show(v: V, o: &mut String, quote: bool) {
                 o.push('(');
                 for (i, (n, x)) in s(w(v, 1)).split(',').zip(f).enumerate() {
                     if i > 0 { o.push_str(", ") }
-                    o.push_str(n); o.push_str(": "); show(*x, o, true)
+                    o.push_str(n); o.push_str(": "); show_in(*x, o, true, open)
                 }
                 o.push(')');
             }
         }
-        FAIL => { o.push_str("fail: "); show(w(v, 0), o, false) }
+        BYTES => {
+            let d = raw(v);
+            o.push_str("bytes[");
+            for (i, x) in d.iter().take(64).enumerate() {
+                if i > 0 { o.push(' ') }
+                o.push_str(&format!("{:02x}", x));
+            }
+            if d.len() > 64 { o.push_str(&format!(" ... {} in all", d.len())) }
+            o.push(']');
+        }
+        FAIL => { o.push_str("fail: "); show_in(w(v, 0), o, false, open) }
         CHAN => o.push_str("channel"),
         _ => o.push('?'),
     }
+    if matches!(k, LIST | MAP | REC) { open.pop(); }
 }
 unsafe fn text(v: V) -> String { let mut o = String::new(); show(v, &mut o, false); o }
 unsafe fn cat(c: &mut Ctx, a: V, b: V) -> V {
@@ -460,7 +524,7 @@ unsafe fn piece<'a>(v: V, buf: &'a mut [u8; 24]) -> Option<&'a str> {
 unsafe fn type_name(v: V) -> &'static str {
     if is_int(v) { return "int" }
     match v { NONE => return "none", TRUE | FALSE => return "bool", _ => {} }
-    match kind(v) { STR => "text", DEC => "decimal", LIST => "list", MAP => "map", FAIL => "fail", CHAN => "channel", _ => "record" }
+    match kind(v) { STR => "text", DEC => "decimal", LIST => "list", MAP => "map", FAIL => "fail", CHAN => "channel", BYTES => "bytes", _ => "record" }
 }
 
 unsafe fn arith(c: &mut Ctx, op: usize, a: V, b: V) -> V {
@@ -500,7 +564,7 @@ unsafe fn compare(c: &Ctx, a: V, b: V) -> core::cmp::Ordering {
     if kind(a) == STR && kind(b) == STR { return s(a).cmp(s(b)) }
     match (as_num(a), as_num(b)) {
         (Some(x), Some(y)) => { let (p, q, _) = align(c, x, y); p.cmp(&q) }
-        _ => c.err(&format!("can't compare {} with {}", type_name(a), type_name(b))),
+        _ => wrong(c, if kind(a) == FAIL { a } else { b }, format!("can't compare {} with {}", type_name(a), type_name(b))),
     }
 }
 
@@ -525,6 +589,7 @@ unsafe fn pack(c: &Ctx, v: V, o: &mut Vec<u8>) {
         STR => { o.extend_from_slice(&w(v, 0).to_le_bytes()); o.extend_from_slice(s(v).as_bytes()) }
         DEC => for i in 0..3 { o.extend_from_slice(&w(v, i).to_le_bytes()) },
         CHAN => o.extend_from_slice(&w(v, 0).to_le_bytes()),
+        BYTES => { o.push(w(v, 3) as u8); o.extend_from_slice(&w(v, 0).to_le_bytes()); o.extend_from_slice(raw(v)) }
         LIST => { o.push(w(v, 3) as u8); o.extend_from_slice(&w(v, 0).to_le_bytes()); for x in items(v) { pack(c, *x, o) } }
         MAP => { o.push(w(v, 3) as u8); pack(c, w(v, 0), o); pack(c, w(v, 1), o) }
         REC => for i in 0..3 { pack(c, w(v, i), o) },
@@ -538,6 +603,12 @@ unsafe fn unpack(c: &mut Ctx, d: &mut &[u8]) -> V {
     let mut word = |d: &mut &[u8]| { let x = u64::from_le_bytes(d[..8].try_into().unwrap()); *d = &d[8..]; x };
     match k {
         0 => word(d),
+        BYTES => {
+            let frozen = d[0] as u64; *d = &d[1..];
+            let n = word(d) as usize;
+            let v = c.bytes(&d[..n]); *d = &d[n..];
+            setw(v, 3, frozen); v
+        }
         STR => { let n = word(d) as usize; let v = c.str(core::str::from_utf8_unchecked(&d[..n])); *d = &d[n..]; v }
         DEC => { let (a, b, e) = (word(d), word(d), word(d)); c.dec(a as i128 | (b as i128) << 64, e as u32) }
         CHAN => { let v = c.alloc(CHAN, 1); setw(v, 0, word(d)); v }
@@ -834,7 +905,9 @@ unsafe fn modsum(a: &[V]) -> V {
 }
 
 // ---- json ----
-unsafe fn to_json(v: V, o: &mut String) {
+/// False if the value contains itself, which json can't express.
+unsafe fn to_json(v: V, o: &mut String) -> bool { json_in(v, o, &mut Vec::new()) }
+unsafe fn json_in(v: V, o: &mut String, open: &mut Vec<V>) -> bool {
     let esc = |t: &str, o: &mut String| {
         o.push('"');
         for ch in t.chars() {
@@ -846,18 +919,29 @@ unsafe fn to_json(v: V, o: &mut String) {
         }
         o.push('"');
     };
-    match kind(v) {
+    let k = kind(v);
+    if matches!(k, LIST | MAP | REC) {
+        if open.contains(&v) { return false }
+        open.push(v);
+    }
+    let mut ok = true;
+    match k {
         STR => esc(s(v), o),
+        BYTES => {
+            o.push('[');
+            for (i, x) in raw(v).iter().enumerate() { if i > 0 { o.push(',') } o.push_str(&x.to_string()) }
+            o.push(']');
+        }
         LIST => {
             o.push('[');
-            for (i, x) in items(v).iter().enumerate() { if i > 0 { o.push(',') } to_json(*x, o) }
+            for (i, x) in items(v).iter().enumerate() { if i > 0 { o.push(',') } ok = ok && json_in(*x, o, open) }
             o.push(']');
         }
         MAP => {
             o.push('{');
             for (i, k) in items(w(v, 0)).iter().enumerate() {
                 if i > 0 { o.push(',') }
-                esc(&text(*k), o); o.push(':'); to_json(items(w(v, 1))[i], o)
+                esc(&text(*k), o); o.push(':'); ok = ok && json_in(items(w(v, 1))[i], o, open)
             }
             o.push('}');
         }
@@ -865,13 +949,15 @@ unsafe fn to_json(v: V, o: &mut String) {
             o.push('{');
             for (i, (n, x)) in s(w(v, 1)).split(',').zip(items(w(v, 2))).enumerate() {
                 if i > 0 { o.push(',') }
-                esc(n, o); o.push(':'); to_json(*x, o)
+                esc(n, o); o.push(':'); ok = ok && json_in(*x, o, open)
             }
             o.push('}');
         }
         _ if v == NONE => o.push_str("null"),
         _ => show(v, o, false),
     }
+    if matches!(k, LIST | MAP | REC) { open.pop(); }
+    ok
 }
 unsafe fn from_json(c: &mut Ctx, t: &[u8], i: &mut usize, depth: usize) -> Option<V> {
     let ws = |i: &mut usize| while *i < t.len() && t[*i].is_ascii_whitespace() { *i += 1 };
@@ -892,9 +978,18 @@ unsafe fn from_json(c: &mut Ctx, t: &[u8], i: &mut usize, depth: usize) -> Optio
                             b'b' => o.push(8), b'f' => o.push(12),
                             b'u' => {
                                 let h = core::str::from_utf8(t.get(*i..*i + 4)?).ok()?;
-                                let u = char::from_u32(u32::from_str_radix(h, 16).ok()?).unwrap_or('\u{fffd}');
-                                o.extend_from_slice(u.encode_utf8(&mut [0; 4]).as_bytes());
+                                let mut n = u32::from_str_radix(h, 16).ok()?;
                                 *i += 4;
+                                // Characters beyond U+FFFF are written as two escapes, a surrogate pair.
+                                if (0xd800..0xdc00).contains(&n) && t.get(*i..*i + 2) == Some(b"\\u") {
+                                    let low = t.get(*i + 2..*i + 6).and_then(|h| u32::from_str_radix(core::str::from_utf8(h).ok()?, 16).ok());
+                                    if let Some(low) = low.filter(|l| (0xdc00..0xe000).contains(l)) {
+                                        n = 0x10000 + ((n - 0xd800) << 10) + (low - 0xdc00);
+                                        *i += 6;
+                                    }
+                                }
+                                let u = char::from_u32(n).unwrap_or('\u{fffd}');
+                                o.extend_from_slice(u.encode_utf8(&mut [0; 4]).as_bytes());
                             }
                             x => o.push(x),
                         }
@@ -944,15 +1039,20 @@ unsafe fn from_json(c: &mut Ctx, t: &[u8], i: &mut usize, depth: usize) -> Optio
 
 // ---- operations called from generated code ----
 unsafe fn want(c: &Ctx, v: V, k: u64, what: &str) -> V {
-    if kind(v) != k { c.err(&format!("expected {}, got {}", what, type_name(v))) }
+    if kind(v) != k { wrong(c, v, format!("expected {}, got {}", what, type_name(v))) }
     v
 }
+/// Reports a value of the wrong kind. If it is a failure, the failure's own message is the real problem.
+unsafe fn wrong(c: &Ctx, v: V, message: String) -> ! {
+    if kind(v) == FAIL { c.err(&format!("unhandled {}", text(v))) }
+    c.err(&message)
+}
 unsafe fn want_int(c: &Ctx, v: V) -> i64 {
-    if !is_int(v) { c.err(&format!("expected a whole number, got {}", type_name(v))) }
+    if !is_int(v) { wrong(c, v, format!("expected a whole number, got {}", type_name(v))) }
     un(v)
 }
 unsafe fn is_frozen(v: V) -> bool {
-    match kind(v) { LIST | MAP => w(v, 3) == 1, REC => w(v, 2) != 0 && w(w(v, 2), 3) == 1, _ => false }
+    match kind(v) { LIST | MAP | BYTES => w(v, 3) == 1, REC => w(v, 2) != 0 && w(w(v, 2), 3) == 1, _ => false }
 }
 unsafe fn mutable(c: &Ctx, v: V) -> V {
     if is_frozen(v) { c.err(&format!("this {} is cst and can't be changed", type_name(v))) }
@@ -969,10 +1069,23 @@ unsafe fn read_fd(fd: usize) -> Vec<u8> {
         o.extend_from_slice(&buf[..n as usize]);
     }
 }
+fn why(code: isize) -> &'static str {
+    match code {
+        -2 => ": there is no such file or folder",
+        -13 | -1 => ": permission denied",
+        -17 => ": it already exists",
+        -20 => ": part of the path is a file, not a folder",
+        -21 => ": it is a folder",
+        -28 => ": the disk is full",
+        -30 => ": the disk is read-only",
+        _ => "",
+    }
+}
 unsafe fn read_file(c: &mut Ctx, p: V) -> V {
     let z = path(c, p);
+    if is_folder(s(p)) { return c.fail(&format!("can't read {}: it is a folder", s(p))) }
     let fd = sys(2, z.as_ptr() as usize, 0, 0, 0, 0, 0);
-    if fd < 0 { return c.fail(&format!("can't read {}", s(p))) }
+    if fd < 0 { return c.fail(&format!("can't read {}{}", s(p), why(fd))) }
     let d = read_fd(fd as usize);
     sys(3, fd as usize, 0, 0, 0, 0, 0);
     match core::str::from_utf8(&d) { Ok(t) => c.str(t), Err(_) => c.fail(&format!("{} is not valid text", s(p))) }
@@ -980,8 +1093,8 @@ unsafe fn read_file(c: &mut Ctx, p: V) -> V {
 unsafe fn write_file(c: &mut Ctx, p: V, data: V, flags: usize) -> V {
     let z = path(c, p);
     let fd = sys(2, z.as_ptr() as usize, flags, 0o644, 0, 0, 0);
-    if fd < 0 { return c.fail(&format!("can't write {}", s(p))) }
-    out(fd as usize, text(data).as_bytes());
+    if fd < 0 { return c.fail(&format!("can't write {}{}", s(p), why(fd))) }
+    if kind(data) == BYTES { out(fd as usize, raw(data)) } else { out(fd as usize, text(data).as_bytes()) }
     sys(3, fd as usize, 0, 0, 0, 0, 0);
     TRUE
 }
@@ -1042,7 +1155,7 @@ unsafe fn remove_tree(p: &str) -> bool {
 unsafe fn create_file(c: &mut Ctx, p: V) -> V {
     let z = path(c, p);
     let fd = sys(2, z.as_ptr() as usize, 0o301, 0o644, 0, 0, 0); // fails if it already exists
-    if fd < 0 { return c.fail(&format!("can't create {}: it already exists or the location can't be written", s(p))) }
+    if fd < 0 { return c.fail(&format!("can't create {}{}", s(p), why(fd))) }
     sys(3, fd as usize, 0, 0, 0, 0, 0);
     TRUE
 }
@@ -1077,6 +1190,157 @@ unsafe fn list_folder(c: &mut Ctx, p: V) -> V {
     let l = c.list(&[]);
     for n in names { let v = c.str(&n); c.push(l, v) }
     l
+}
+
+// ---- bytes and bits ----
+unsafe fn byte_data(c: &Ctx, v: V, o: &mut Vec<u8>) {
+    match kind(v) {
+        STR => o.extend_from_slice(s(v).as_bytes()),
+        BYTES => o.extend_from_slice(raw(v)),
+        LIST => for x in items(v) {
+            if !is_int(*x) || !(0..256).contains(&un(*x)) { wrong(c, *x, format!("a byte is a number from 0 to 255, got {}", text(*x))) }
+            o.push(un(*x) as u8)
+        },
+        _ if is_int(v) => {
+            if !(0..256).contains(&un(v)) { c.err(&format!("a byte is a number from 0 to 255, got {}", un(v))) }
+            o.push(un(v) as u8)
+        }
+        _ => wrong(c, v, format!("expected a number from 0 to 255, text, a list or bytes, got {}", type_name(v))),
+    }
+}
+unsafe fn size_of_int(c: &Ctx, v: V) -> usize {
+    let n = want_int(c, v);
+    if !matches!(n, 1 | 2 | 4 | 8) { c.err(&format!("the size of a number in bytes is 1, 2, 4 or 8, got {}", n)) }
+    n as usize
+}
+unsafe fn encoded(c: &Ctx, v: V, size: usize) -> [u8; 8] {
+    let n = want_int(c, v);
+    let bits = 8 * size as u32;
+    if size < 8 && ((n as i128) < -(1i128 << (bits - 1)) || n as i128 >= 1i128 << bits) {
+        c.err(&format!("{} doesn't fit in {} byte{}", n, size, if size == 1 { "" } else { "s" }))
+    }
+    n.to_le_bytes()
+}
+unsafe fn place(c: &Ctx, b: V, at: V, size: usize) -> usize {
+    let (i, len) = (want_int(c, at), w(b, 0) as i64);
+    if i < 0 || i + size as i64 > len { c.err(&format!("{} byte{} at {} is outside {} bytes", size, if size == 1 { "" } else { "s" }, i, len)) }
+    i as usize
+}
+unsafe fn bytes_op(c: &mut Ctx, op: usize, a: &[V]) -> V {
+    match op {
+        310 => {
+            let mut o = Vec::new();
+            match a.first() {
+                None => {}
+                Some(n) if is_int(*n) => {
+                    if !(0..=1 << 32).contains(&un(*n)) { c.err(&format!("bytes: can't make {} bytes", un(*n))) }
+                    o.resize(un(*n) as usize, 0)
+                }
+                Some(v) => byte_data(c, *v, &mut o),
+            }
+            c.bytes(&o)
+        }
+        311 => {
+            let b = mutable(c, want(c, a[0], BYTES, "bytes"));
+            let mut o = Vec::new();
+            byte_data(c, a[1], &mut o);
+            c.extend(b, &o);
+            b
+        }
+        312 => {
+            let b = mutable(c, want(c, a[0], BYTES, "bytes"));
+            let size = size_of_int(c, a[2]);
+            let e = encoded(c, a[1], size);
+            c.extend(b, &e[..size]);
+            b
+        }
+        313 => {
+            let b = want(c, a[0], BYTES, "bytes");
+            let size = size_of_int(c, a[2]);
+            let at = place(c, b, a[1], size);
+            let mut x = [0u8; 8];
+            x[..size].copy_from_slice(&raw(b)[at..at + size]);
+            let n = i64::from_le_bytes(x);
+            if (n as i128) < IMIN || n as i128 > IMAX { c.err("these 8 bytes don't fit in an int (ints are 63-bit). Read them as two 4-byte numbers") }
+            int(n)
+        }
+        314 => {
+            let b = mutable(c, want(c, a[0], BYTES, "bytes"));
+            let size = size_of_int(c, a[3]);
+            let at = place(c, b, a[1], size);
+            let e = encoded(c, a[2], size);
+            memcpy((w(b, 2) as *mut u8).add(16 + at), e.as_ptr(), size);
+            b
+        }
+        315 => {
+            let b = want(c, a[0], BYTES, "bytes");
+            let len = w(b, 0) as i64;
+            let from = want_int(c, a[1]).clamp(0, len);
+            let to = want_int(c, a[2]).clamp(from, len);
+            let part = raw(b)[from as usize..to as usize].to_vec();
+            c.bytes(&part)
+        }
+        316 => match core::str::from_utf8(raw(want(c, a[0], BYTES, "bytes"))) {
+            Ok(t) => c.str(t),
+            Err(e) => c.fail(&format!("these bytes are not valid text (the byte at {} is not UTF-8)", e.valid_up_to())),
+        },
+        317 => {
+            let z = path(c, a[0]);
+            let p = a[0];
+            if is_folder(s(p)) { return c.fail(&format!("can't read {}: it is a folder", s(p))) }
+            let fd = sys(2, z.as_ptr() as usize, 0, 0, 0, 0, 0);
+            if fd < 0 { return c.fail(&format!("can't read {}{}", s(p), why(fd))) }
+            let d = read_fd(fd as usize);
+            sys(3, fd as usize, 0, 0, 0, 0, 0);
+            c.bytes(&d)
+        }
+        _ => {
+            let z = path(c, a[0]);
+            let b = want(c, a[1], BYTES, "bytes");
+            let fd = sys(2, z.as_ptr() as usize, 0o1101, 0o644, 0, 0, 0);
+            if fd < 0 { return c.fail(&format!("can't write {}{}", s(a[0]), why(fd))) }
+            out(fd as usize, raw(b));
+            sys(3, fd as usize, 0, 0, 0, 0, 0);
+            TRUE
+        }
+    }
+}
+unsafe fn bits_op(c: &mut Ctx, op: usize, a: &[V]) -> V {
+    let x = want_int(c, a[0]);
+    if op == 323 { return int(!x) }
+    let y = want_int(c, a[1]);
+    let by = || { if !(0..64).contains(&y) { c.err(&format!("a shift is by 0 to 63 places, got {}", y)) } y as u32 };
+    int(match op {
+        320 => x & y,
+        321 => x | y,
+        322 => x ^ y,
+        324 => {
+            let r = (x as i128) << by();
+            if r < IMIN || r > IMAX { c.err("integer overflow") }
+            r as i64
+        }
+        _ => x >> by().min(63),
+    })
+}
+unsafe fn code_of(c: &mut Ctx, v: V) -> V {
+    let t = st(c, v);
+    let mut chars = t.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) => int(ch as i64),
+        _ => c.err(&format!("code_of: takes one character, got text of length {}", t.chars().count())),
+    }
+}
+unsafe fn char_of(c: &mut Ctx, v: V) -> V {
+    let n = want_int(c, v);
+    match u32::try_from(n).ok().and_then(char::from_u32) {
+        Some(ch) => c.str(ch.encode_utf8(&mut [0; 4])),
+        None => c.fail(&format!("char_of: {} is not the number of a character", n)),
+    }
+}
+unsafe fn make_executable(c: &mut Ctx, p: V) -> V {
+    let z = path(c, p);
+    let r = if cfg!(windows) { if sys(21, z.as_ptr() as usize, 0, 0, 0, 0, 0) == 0 { 0 } else { -2 } } else { sys(90, z.as_ptr() as usize, 0o755, 0, 0, 0, 0) };
+    if r == 0 { TRUE } else { c.fail(&format!("can't make {} executable{}", s(p), why(r))) }
 }
 
 // ---- other programs, and http ----
@@ -1196,7 +1460,7 @@ unsafe fn request(c: &mut Ctx, a: &[V], posting: bool) -> V {
     let mut kind_of = "text/plain; charset=utf-8";
     if posting {
         if matches!(kind(a[1]), LIST | MAP | REC) {
-            to_json(a[1], &mut body);
+            if !to_json(a[1], &mut body) { return c.fail("post: the body contains itself") }
             kind_of = "application/json";
         } else { body = text(a[1]) }
         if let Some(t) = a.get(2) {
@@ -1280,7 +1544,7 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         10 => b(compare(c, a[0], a[1]).is_gt()),
         11 => b(compare(c, a[0], a[1]).is_ge()),
         12 => b(matches!(a[0], FALSE | NONE | 1)),
-        13 => match as_num(a[0]) { Some((m, sc)) => c.num(-m, sc), None => c.err("can't negate this value") },
+        13 => match as_num(a[0]) { Some((m, sc)) => c.num(-m, sc), None => wrong(c, a[0], format!("can't negate {}", type_name(a[0]))) },
         14 => b(matches!(a[0], FALSE | NONE | 1) != matches!(a[1], FALSE | NONE | 1)),
         15 => c.list(&a),
         16 => { let m = c.map(); for p in a.chunks(2) { c.put(m, p[0], p[1]) } m }
@@ -1299,7 +1563,13 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
                     None => c.err(&format!("index {} is outside the text", i)),
                 }
             }
-            _ => c.err(&format!("can't index into {}", type_name(a[0]))),
+            BYTES => {
+                let i = want_int(c, a[1]);
+                let d = raw(a[0]);
+                if i < 0 || i as usize >= d.len() { c.err(&format!("index {} is outside {} bytes", i, d.len())) }
+                int(d[i as usize] as i64)
+            }
+            _ => wrong(c, a[0], format!("can't index into {}", type_name(a[0]))),
         },
         18 => match kind(mutable(c, a[0])) {
             LIST => {
@@ -1308,7 +1578,13 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
                 setw(w(a[0], 2), i as usize, a[2]); NONE
             }
             MAP => { c.put(a[0], a[1], a[2]); NONE }
-            _ => c.err(&format!("can't assign into {}", type_name(a[0]))),
+            BYTES => {
+                let (i, x, len) = (want_int(c, a[1]), want_int(c, a[2]), w(a[0], 0) as i64);
+                if i < 0 || i >= len { c.err(&format!("index {} is outside {} bytes", i, len)) }
+                if !(0..256).contains(&x) { c.err(&format!("a byte is a number from 0 to 255, got {}", x)) }
+                *((w(a[0], 2) as *mut u8).add(16 + i as usize)) = x as u8; NONE
+            }
+            _ => wrong(c, a[0], format!("can't assign into {}", type_name(a[0]))),
         },
         19 | 20 => {
             let name = s(a[1]);
@@ -1318,7 +1594,7 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
                 MAP => return mfind(a[0], a[1]).map_or(NONE, |i| items(w(a[0], 1))[i]),
                 _ => None,
             };
-            let Some(i) = slot else { c.err(&format!("{} has no field '{}'", type_name(a[0]), name)) };
+            let Some(i) = slot else { wrong(c, a[0], format!("{} has no field '{}'", type_name(a[0]), name)) };
             if op == 19 { items(w(a[0], 2))[i] } else { mutable(c, a[0]); setw(w(w(a[0], 2), 2), i, a[2]); NONE }
         }
         21 => { // record: name, field names, values...
@@ -1344,7 +1620,8 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
             match kind(a[0]) {
                 LIST => a[0],
                 MAP => w(a[0], 0),
-                _ => c.err(&format!("can't loop over {}", type_name(a[0]))),
+                BYTES => { let l = c.list(&[]); for i in 0..raw(a[0]).len() { let x = int(raw(a[0])[i] as i64); c.push(l, x) } l }
+                _ => wrong(c, a[0], format!("can't loop over {}", type_name(a[0]))),
             }
         }
         32 => { want_int(c, a[0]); a[0] }
@@ -1381,11 +1658,13 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
             STR => s(a[0]).chars().count(),
             LIST => items(a[0]).len(),
             MAP => items(w(a[0], 0)).len(),
-            _ => c.err(&format!("{} has no length", type_name(a[0]))),
+            BYTES => w(a[0], 0) as usize,
+            _ => wrong(c, a[0], format!("{} has no length", type_name(a[0]))),
         } as i64),
         102 => { c.push(mutable(c, want(c, a[0], LIST, "a list")), a[1]); a[0] }
         103 => { let t = text(a[0]); c.str(&t) }
         104 => match if kind(a[0]) == STR { parse_num(s(a[0])) } else { as_num(a[0]) } {
+            Some((m, 0)) if !(IMIN..=IMAX).contains(&m) => c.fail(&format!("'{}' is too big for an int", text(a[0]))),
             Some((m, sc)) => c.num(m, sc),
             None => c.fail(&format!("'{}' is not a number", text(a[0]))),
         },
@@ -1425,7 +1704,7 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         121 => if compare(c, a[0], a[1]).is_le() { a[0] } else { a[1] },
         122 => if compare(c, a[0], a[1]).is_ge() { a[0] } else { a[1] },
         123..=125 => {
-            let Some((m, sc)) = as_num(a[0]) else { c.err("needs a number") };
+            let Some((m, sc)) = as_num(a[0]) else { wrong(c, a[0], format!("expected a number, got {}", type_name(a[0]))) };
             let p = 10i128.pow(sc);
             c.num(match op {
                 123 => m.div_euclid(p),
@@ -1434,7 +1713,7 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
             }, 0)
         }
         126 => {
-            let Some((m, sc)) = as_num(a[0]) else { c.err("sqrt: needs a number") };
+            let Some((m, sc)) = as_num(a[0]) else { wrong(c, a[0], format!("sqrt: needs a number, got {}", type_name(a[0]))) };
             if m < 0 { return c.fail("sqrt: of a negative number") }
             let mut x = m as u128;
             let mut k = sc;
@@ -1449,8 +1728,12 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         127 => {
             let e = want_int(c, a[1]);
             if e < 0 { c.err("pow: the exponent can't be negative") }
-            let mut r = int(1);
-            for _ in 0..e { r = arith(c, 2, r, a[0]) }
+            let (mut r, mut base, mut e) = (int(1), a[0], e);
+            while e > 0 {
+                if e & 1 == 1 { r = arith(c, 2, r, base) }
+                e >>= 1;
+                if e > 0 { base = arith(c, 2, base, base) }
+            }
             r
         }
         // ---- text ----
@@ -1491,6 +1774,9 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         161 => { let mut v: Vec<V> = items(want(c, a[0], LIST, "a list")).to_vec(); v.reverse(); c.list(&v) }
         162 => {
             let (from, to) = (want_int(c, a[0]), want_int(c, a[1]));
+            if to as i128 - from as i128 >= 100_000_000 {
+                c.err(&format!("range: {} to {} is {} numbers, and a list can't be that long. To count that far, use  for: i, {} to {}", from, to, to as i128 - from as i128 + 1, from, to))
+            }
             let l = c.list(&[]);
             for i in from..=to { c.push(l, int(i)) }
             l
@@ -1508,11 +1794,16 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         181 => write_file(c, a[0], a[1], 0o1101),
         182 => write_file(c, a[0], a[1], 0o2101),
         183 => { let z = path(c, a[0]); b(sys(21, z.as_ptr() as usize, 0, 0, 0, 0, 0) == 0) }
-        184 => { let z = path(c, a[0]); if sys(87, z.as_ptr() as usize, 0, 0, 0, 0, 0) == 0 { TRUE } else { c.fail(&format!("can't delete {}", s(a[0]))) } }
+        184 => { let z = path(c, a[0]); let r = sys(87, z.as_ptr() as usize, 0, 0, 0, 0, 0); if r == 0 { TRUE } else { c.fail(&format!("can't delete {}{}", s(a[0]), why(r))) } }
         186 => create_file(c, a[0]),
         187 => create_folder(c, a[0]),
         188 => delete_folder(c, &a),
         189 => list_folder(c, a[0]),
+        190 => make_executable(c, a[0]),
+        150 => code_of(c, a[0]),
+        151 => char_of(c, a[0]),
+        310..=318 => bytes_op(c, op, &a),
+        320..=325 => bits_op(c, op, &a),
         244 => command(c, &a),
         300 => request(c, &a, false),
         301 => request(c, &a, true),
@@ -1633,7 +1924,7 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
             out(1, o.as_bytes()); NONE
         }
         // ---- json ----
-        260 => { let mut o = String::new(); to_json(a[0], &mut o); c.str(&o) }
+        260 => { let mut o = String::new(); if to_json(a[0], &mut o) { c.str(&o) } else { c.fail("to_json: the value contains itself") } }
         261 => {
             let t = st(c, a[0]).as_bytes();
             let mut i = 0;

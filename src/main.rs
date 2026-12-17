@@ -52,7 +52,15 @@ fn compile(path: &str) -> Result<Vec<u8>, String> {
             if codegen::LIBS.contains(&lib) {
                 libs.insert(lib.to_string());
             } else {
-                todo.push(file.parent().unwrap_or(Path::new("")).join(u));
+                let own = file.parent().unwrap_or(Path::new("")).join(u);
+                if !own.exists() {
+                    let hint = match codegen::closest_library(lib) {
+                        Some(near) => format!("Did you mean {near}.rhl?"),
+                        None => format!("The built-in ones are: {}", codegen::LIBS.join(", ")),
+                    };
+                    return Err(format!("error: there is no built-in library called {u}, and no file {}\n{hint}\n  --> {name}", own.display()));
+                }
+                todo.push(own);
             }
         }
         all.funcs.extend(p.funcs);

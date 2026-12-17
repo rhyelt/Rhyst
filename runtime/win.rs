@@ -7,6 +7,7 @@ type H = isize;
 extern "system" {
     fn ExitProcess(code: u32) -> !;
     fn ExitThread(code: u32) -> !;
+    fn GetLastError() -> u32;
     fn GetStdHandle(n: u32) -> H;
     fn ReadFile(h: H, buf: *mut u8, len: u32, read: *mut u32, ov: *mut c_void) -> i32;
     fn WriteFile(h: H, buf: *const u8, len: u32, written: *mut u32, ov: *mut c_void) -> i32;
@@ -245,6 +246,18 @@ pub unsafe fn unlink_entry(p: &str) -> bool {
     DeleteFileW(z.as_ptr()) != 0
 }
 
+/// The last Windows error, as the Linux error number the runtime's messages are written for.
+unsafe fn errno() -> isize {
+    match GetLastError() {
+        2 | 3 => -2,
+        5 => -13,
+        80 | 183 => -17,
+        19 => -30,
+        112 => -28,
+        267 => -20,
+        _ => -5,
+    }
+}
 pub unsafe fn sys(n: usize, a: usize, b: usize, c: usize, d: usize, _e: usize, _f: usize) -> isize {
     let mut done = 0u32;
     let null = core::ptr::null_mut();
@@ -258,7 +271,7 @@ pub unsafe fn sys(n: usize, a: usize, b: usize, c: usize, d: usize, _e: usize, _
                 0o2101 => (4, 4),           // append, creating it if needed
                 _ => (0x4000_0000, 2),      // write, replacing it
             };
-            CreateFileW(wide(a).as_ptr(), access, 7, null, how, 0x80, 0)
+            match CreateFileW(wide(a).as_ptr(), access, 7, null, how, 0x80, 0) { -1 => errno(), h => h }
         }
         3 => { CloseHandle(handle(a)); 0 }
         9 => match VirtualAlloc(0, b, 0x3000, 4) { 0 => -12, p => p as isize },
@@ -300,7 +313,7 @@ pub unsafe fn sys(n: usize, a: usize, b: usize, c: usize, d: usize, _e: usize, _
         60 => ExitThread(0),
         83 => if CreateDirectoryW(wide(a).as_ptr(), null) != 0 { 0 } else { -1 },
         84 => if RemoveDirectoryW(wide(a).as_ptr()) != 0 { 0 } else { -1 },
-        87 => if DeleteFileW(wide(a).as_ptr()) != 0 { 0 } else { -1 },
+        87 => if DeleteFileW(wide(a).as_ptr()) != 0 { 0 } else { errno() },
         202 => {
             if b == 1 { WakeByAddressAll(a); return 0 }
             let expect = c as u32;

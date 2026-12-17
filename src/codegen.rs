@@ -25,14 +25,19 @@ const BUILTINS: &[(&str, &str, u32, usize, usize)] = &[
     ("upper", "text", 140, 1, 1), ("lower", "text", 141, 1, 1), ("trim", "text", 142, 1, 1),
     ("split", "text", 143, 2, 2), ("join", "text", 144, 2, 2), ("replace", "text", 145, 3, 3),
     ("contains", "text", 146, 2, 2), ("starts", "text", 147, 2, 2), ("ends", "text", 148, 2, 2),
-    ("slice", "text", 149, 3, 3),
+    ("slice", "text", 149, 3, 3), ("code_of", "text", 150, 1, 1), ("char_of", "text", 151, 1, 1),
+    ("bytes", "bytes", 310, 0, 1), ("add_bytes", "bytes", 311, 2, 2), ("add_int", "bytes", 312, 3, 3),
+    ("get_int", "bytes", 313, 3, 3), ("set_int", "bytes", 314, 4, 4), ("slice_bytes", "bytes", 315, 3, 3),
+    ("text_of", "bytes", 316, 1, 1), ("read_bytes", "bytes|storage", 317, 1, 1), ("write_bytes", "bytes|storage", 318, 2, 2),
+    ("bit_and", "bits", 320, 2, 2), ("bit_or", "bits", 321, 2, 2), ("bit_xor", "bits", 322, 2, 2),
+    ("bit_not", "bits", 323, 1, 1), ("shift_left", "bits", 324, 2, 2), ("shift_right", "bits", 325, 2, 2),
     ("sort", "list", 160, 1, 1), ("reverse", "list", 161, 1, 1), ("range", "list", 162, 2, 2),
     ("pop", "list", 163, 1, 1), ("keys", "list", 164, 1, 1), ("values", "list", 165, 1, 1),
     ("has", "list", 146, 2, 2),
     ("append", "file|storage", 182, 2, 2), ("exists", "file|storage", 183, 1, 1), ("remove", "file", 184, 1, 1),
     ("lines", "file|storage", 185, 1, 1),
     ("create_file", "storage", 186, 1, 1), ("create_folder", "storage", 187, 1, 1),
-    ("delete_file", "storage", 184, 1, 1), ("delete_folder", "storage", 188, 1, 2), ("list_folder", "storage", 189, 1, 1),
+    ("delete_file", "storage", 184, 1, 1), ("delete_folder", "storage", 188, 1, 2), ("list_folder", "storage", 189, 1, 1), ("make_executable", "storage", 190, 1, 1),
     ("now", "time", 200, 0, 0), ("clock", "time", 201, 0, 0), ("sleep", "time", 202, 1, 1),
     ("random", "random", 220, 2, 2), ("pick", "random", 221, 1, 1),
     ("args", "system", 240, 0, 0), ("env", "system", 241, 1, 1),
@@ -49,7 +54,49 @@ const BUILTINS: &[(&str, &str, u32, usize, usize)] = &[
     ("secret", "console", 296, 0, 1), ("confirm", "console", 297, 1, 1), ("rule", "console", 298, 0, 1),
     ("to_json", "json", 260, 1, 1), ("parse_json", "json", 261, 1, 1),
 ];
-pub const LIBS: &[&str] = &["standard", "console", "math", "text", "list", "file", "storage", "time", "random", "system", "http", "json"];
+pub const LIBS: &[&str] = &["standard", "console", "math", "text", "list", "file", "storage", "time", "random", "system", "http", "json", "bytes", "bits"];
+
+pub fn closest_library(name: &str) -> Option<&'static str> {
+    closest(name, LIBS.iter().copied())
+}
+
+/// The candidate closest to a misspelled name, if any is close enough to be worth suggesting.
+fn closest<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let a: Vec<char> = name.chars().collect();
+    let allowed = match a.len() {
+        0..=2 => 0,
+        3..=5 => 1,
+        _ => 2,
+    };
+    let mut best: Option<(usize, &str)> = None;
+    for c in candidates {
+        let b: Vec<char> = c.chars().collect();
+        if c == name || a.len().abs_diff(b.len()) > allowed {
+            continue;
+        }
+        // Edit distance, counting two swapped neighbours as one mistake.
+        let mut d = vec![vec![0; b.len() + 1]; a.len() + 1];
+        for (i, row) in d.iter_mut().enumerate() {
+            row[0] = i;
+        }
+        for (j, x) in d[0].iter_mut().enumerate() {
+            *x = j;
+        }
+        for i in 1..=a.len() {
+            for j in 1..=b.len() {
+                d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + (a[i - 1] != b[j - 1]) as usize);
+                if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                    d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+                }
+            }
+        }
+        let n = d[a.len()][b.len()];
+        if n <= allowed && best.map_or(true, |(m, old)| (n, c) < (m, old)) {
+            best = Some((n, c));
+        }
+    }
+    best.map(|x| x.1)
+}
 
 #[derive(Clone, Copy)]
 enum Slot {
@@ -762,6 +809,9 @@ impl<'a> Gen<'a> {
                     return Err((0, format!("{d} has too many digits")));
                 };
                 if frac.is_empty() {
+                    if m >= 1 << 62 {
+                        return Err((0, format!("{d} is too big for an int")));
+                    }
                     self.imm((m as u64) << 1 | 1);
                 } else {
                     let mut o = vec![];
@@ -773,7 +823,22 @@ impl<'a> Gen<'a> {
             }
             E::Var(name, line) => match self.var(name) {
                 Some(s) => self.load(s),
-                None => return Err((*line, format!("'{name}' is not defined. To call a function, write {name}:"))),
+                None => {
+                    let mut names = self.p.funcs.iter().flat_map(|f| {
+                        let (mut n, mut g) = (f.params.clone(), vec![]);
+                        collect(&f.body, &mut n, &mut g);
+                        n
+                    }).collect::<Vec<_>>();
+                    let mut globs = vec![];
+                    collect(&self.p.main, &mut names, &mut globs);
+                    names.extend(globs);
+                    let is_function = self.p.funcs.iter().any(|f| f.name == *name) || BUILTINS.iter().any(|b| b.0 == name);
+                    let hint = match closest(name, names.iter().map(String::as_str)) {
+                        Some(near) if !is_function => format!("Did you mean {near}?"),
+                        _ => format!("To call a function, write {name}:"),
+                    };
+                    return Err((*line, format!("'{name}' is not defined. {hint}")));
+                }
             },
             E::List(items) => {
                 for x in items {
@@ -1050,14 +1115,25 @@ impl<'a> Gen<'a> {
 
     fn builtin(&self, name: &str, n: usize, line: usize) -> R<u32> {
         let Some(b) = BUILTINS.iter().find(|b| b.0 == name) else {
-            return Err((line, format!("there is no function called '{name}'")));
+            let known = self.p.funcs.iter().map(|f| f.name.as_str()).chain(BUILTINS.iter().map(|b| b.0));
+            return Err((line, match closest(name, known) {
+                Some(near) => format!("there is no function called '{name}'. Did you mean {near}: ?"),
+                None => format!("there is no function called '{name}'"),
+            }));
         };
         if b.1 != "standard" && !b.1.split('|').any(|l| self.libs.contains(l)) {
             // A function in several libraries is suggested from the newest.
             return Err((line, format!("{name}: is in the {0} library. Add  use: {0}.rhl  at the top", b.1.rsplit('|').next().unwrap())));
         }
         if n < b.3 || n > b.4 {
-            return Err((line, format!("{name}: takes {} parameter(s), got {n}", b.3)));
+            let takes = match (b.3, b.4) {
+                (0, 0) => "no parameters".to_string(),
+                (1, 1) => "1 parameter".to_string(),
+                (x, y) if x == y => format!("{x} parameters"),
+                (x, 255) => format!("at least {x} parameter{}", if x == 1 { "" } else { "s" }),
+                (x, y) => format!("{x} to {y} parameters"),
+            };
+            return Err((line, format!("{name}: takes {takes}, got {n}")));
         }
         Ok(b.2)
     }

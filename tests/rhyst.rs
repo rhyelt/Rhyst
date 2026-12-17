@@ -5,6 +5,12 @@ fn rhyst() -> String {
     std::env::var("RHYST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_rhyst").to_string())
 }
 
+/// True when a Windows build is being tested on Linux, where links and permission bits are Linux's.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn under_wine() -> bool {
+    rhyst().contains("wine")
+}
+
 fn run(path: &str) -> (bool, String, String) {
     let o = Command::new(rhyst()).args(["run", path]).output().unwrap();
     (o.status.success(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
@@ -40,6 +46,21 @@ macro_rules! failures {
     ($($name:ident: $src:expr => $msg:expr;)*) => { $( #[test] fn $name() { fails(stringify!($name), $src, $msg) } )* };
 }
 failures! {
+    literal_too_big: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint: 170141183460469231731687303715884105727.0 * 2" => "too big for an int";
+    range_too_long: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; len:; range: 1, 4000000000000" => "a list can't be that long";
+    fail_cause_in_len: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nuse: storage.rhl\nx= read: \"/rhyst-nope/missing.txt\"\nprint:; len: x" => "unhandled fail: can't read /rhyst-nope/missing.txt: there is no such file or folder";
+    fail_cause_in_index: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nx= number: \"abc\"\nprint: x[0]" => "unhandled fail: 'abc' is not a number";
+    fail_cause_in_loop: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nfor: x, parse_json: \"{\";\nprint: x" => "unhandled fail: invalid json";
+    did_you_mean_function: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprnt: 1" => "Did you mean print: ?";
+    did_you_mean_own_function: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\ndefine: greet;\nreturn: 1\n\nprint:; geret:" => "Did you mean greet: ?";
+    did_you_mean_variable: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\ncount= 1\nprint: coutn" => "Did you mean count?";
+    did_you_mean_library: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nuse: maths.rhl\nprint: 1" => "Did you mean math.rhl?";
+    parameter_range: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: 1, 2" => "bytes: takes 0 to 1 parameters, got 2";
+    byte_out_of_range: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: [1]\nb[0]= 300" => "a byte is a number from 0 to 255, got 300";
+    bytes_index_outside: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: [1]\nprint: b[4]" => "index 4 is outside 1 bytes";
+    int_does_not_fit: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes:\nadd_int: b, 70000, 2" => "70000 doesn't fit in 2 bytes";
+    bytes_cst: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: [1], cst\nb[0]= 2" => "this bytes is cst";
+    shift_overflow: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; shift_left: 1, 62" => "integer overflow";
     constant: "x= 1, cst\nx= 2" => "is cst and can't be changed";
     static_type: "x= 1, stc\nx= \"a\"" => "it can't become text";
     missing_arm: "enum: S;\nA;\nB\n\ns= S.A\nmatch: s;\nA; print: 1" => "doesn't handle B";
@@ -135,6 +156,25 @@ outputs! {
     parallel_sum: "define: w, v;\nt= 0;\nfor: q, 1 to 3000;\nt= t + v * q % 97;\nend:\nreturn: t\n\ns= 0\nfor: i, 1 to 4000;\ns= s + w: i | ;\nend:\nprint: s" => "570272191\n";
     parallel_descending: "s= 5\nfor: i, 1 to 0;\nif: i % 3 == 1;\ns= s + i;\nelse;\ns= s + 2;\nend:\nend:\nprint: s" => "5\n";
     unfolded_recurrence: "define: f, n;\nif: n < 2; return: n; end:\nreturn:; f: n - 1 | + f: n - 2\n\nprint:; f: -3 | , f: 1 | , f: 2 | , f: 3 | , f: 40" => "-3, 1, 1, 2, 102334155\n";
+    bytes_build: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes:\nadd_bytes: b, \"AB\"\nadd_bytes: b, 255\nadd_bytes: b, [1, 2]\nprint: b\nprint:; len: b | , b[2], type: b" => "bytes[41 42 ff 01 02]\n5, 255, bytes\n";
+    bytes_numbers: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: 8\nset_int: b, 0, -2, 4\nprint:; get_int: b, 0, 4\nset_int: b, 0, -123456789012, 8\nprint:; get_int: b, 0, 8\nadd_int: b, 4660, 2\nprint:; get_int: b, 8, 1 | , get_int: b, 9, 1" => "4294967294\n-123456789012\n52, 18\n";
+    bytes_grow: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes:\nfor: i, 1 to 200000;\nadd_int: b, i, 4;\nend:\nprint:; len: b | , get_int: b, 799996, 4" => "800000, 200000\n";
+    bytes_compare_slice: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: \"hello\"\nc= slice_bytes: b, 1, 4\nprint:; text_of: c | , c == bytes: \"ell\"\nb[0]= 72\nprint:; text_of: b" => "ell, true\nHello\n";
+    bytes_bad_utf8: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; text_of:; bytes: [104, 255]" => "fail: these bytes are not valid text (the byte at 1 is not UTF-8)\n";
+    bytes_loop_json: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: [7, 8]\nfor: x, b;\nprint: x;\nend:\nprint:; to_json: b" => "7\n8\n[7,8]\n";
+    bytes_cst_copies: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\na= bytes: [1]\nb= a, cst\na[0]= 9\nprint: a, b" => "bytes[09], bytes[01]\n";
+    bytes_channel: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nc= channel:\nsend:; c, bytes: [1, 2, 3]\nprint:; receive: c" => "bytes[01 02 03]\n";
+    bits: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; bit_and: 12, 10 | , bit_or: 12, 10 | , bit_xor: 12, 10 | , bit_not: 0 | , shift_left: 1, 40 | , shift_right: -16, 2" => "8, 14, 6, -1, 1099511627776, -4\n";
+    characters: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; code_of: \"A\" | , code_of: \"é\" | , char_of: 9731" => "65, 233, ☃\n";
+    print_self_list: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\na= [1]\npush: a, a\nprint: a" => "[1, [...]]\n";
+    print_self_map: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nm= {a: 1}\nm.me= m\nprint: m" => "{a: 1, me: {...}}\n";
+    print_shared_not_cycle: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\na= [1]\nprint: [a, a]" => "[[1], [1]]\n";
+    json_self: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\na= [1]\npush: a, a\nprint:; to_json: a" => "fail: to_json: the value contains itself\n";
+    json_surrogates: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; parse_json: \"\\\"\\\\ud83d\\\\ude00\\\"\"" => "😀\n";
+    pow_huge_exponent: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; pow: 1, 4000000000000 | , pow: -1, 4000000000001 | , pow: 3, 13 | , pow: 1.5, 3" => "1, -1, 1594323, 3.375\n";
+    eq_self_containing: "a= []\npush: a, a\nb= []\npush: b, b\nc= [1]\npush: c, c\nprint: a == b, a == c" => "true, false\n";
+    number_too_big_is_a_fail: "print:; number: \"99999999999999999999\"" => "fail: '99999999999999999999' is too big for an int\n";
+    decimal_many_places: "print: 0.000000000000000123 * 0.000000000000000001 * 0.000000000000000001" => "0.000000000000000000000000000000000000000000000000000123\n";
     simd_modsum: "s= 0\nk= 3\nfor: j, 1 to 100003;\ns= s + k * j % 97\n\nprint: s" => "4800063\n";
 }
 
@@ -194,7 +234,9 @@ fn storage_library() {
     go("x= create_file: d & \"/a/f.txt\"\ny= delete_folder: d\nprint: 1");
     assert_eq!(fs::read_to_string(inside.join("a/f.txt")).unwrap(), "data");
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&outside, inside.join("a/link")).unwrap();
+    if !under_wine() {
+        std::os::unix::fs::symlink(&outside, inside.join("a/link")).unwrap();
+    }
     assert_eq!(go("print:; delete_folder: d, true"), "true\n");
     assert!(!inside.exists());
     assert_eq!(fs::read_to_string(outside.join("precious.txt")).unwrap(), "keep");
@@ -302,5 +344,37 @@ print:; get: "file:///etc/passwd""#)).unwrap();
     let expected = "200, line one\nline two\n404, nothing here\n201, application/json {\"name\":\"rhyst\"}\n201, application/x-www-form-urlencoded x=1\n";
     assert!(out.starts_with(expected), "{out}");
     assert!(out.contains("is not a web address"), "{out}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn binary_files() {
+    let (dir, d) = scratch("binary");
+    let path = dir.join("t.rhy");
+    fs::write(&path, format!("use: console.rhl\nuse: bytes.rhl\nuse: storage.rhl\nwrite_bytes:; \"{d}/o.bin\", bytes: [0, 255, 128, 10, 13]\nprint:; read_bytes: \"{d}/o.bin\"\nprint:; make_executable: \"{d}/o.bin\"\nprint:; read: \"{d}\"")).unwrap();
+    let (ok, out, err) = run(path.to_str().unwrap());
+    assert!(ok, "{err}");
+    assert_eq!(fs::read(dir.join("o.bin")).unwrap(), [0, 255, 128, 10, 13]);
+    let out = out.replace('\r', "");
+    assert!(out.starts_with("bytes[00 ff 80 0a 0d]\ntrue\n"), "{out}");
+    assert!(out.contains("it is a folder"), "{out}");
+    #[cfg(unix)]
+    if !under_wine() {
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&fs::metadata(dir.join("o.bin")).unwrap().permissions()) & 0o777, 0o755);
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What bootstrapping needs: a Rhyst program that emits a working executable.
+#[cfg(target_os = "linux")]
+#[test]
+fn rhyst_can_write_an_executable() {
+    if under_wine() {
+        return;
+    }
+    let (dir, d) = scratch("elf");
+    let out = Command::new(rhyst()).args(["run", "examples/elf.rhy", &format!("{d}/answer")]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(Command::new(dir.join("answer")).status().unwrap().code(), Some(42));
     fs::remove_dir_all(&dir).unwrap();
 }

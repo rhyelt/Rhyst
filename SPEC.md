@@ -49,10 +49,20 @@ Enable with `use: name.rhl`. `standard` is always on.
   - style: style (bold, dim, italic, underline, blink, reverse, strike)
   - terminal: clear, cursor (row, column), hide_cursor, show_cursor, title, beep, width, height, terminal
 - `math`: abs min max floor ceil round sqrt pow
-- `text`: upper lower trim split join replace contains starts ends slice
+- `text`: upper lower trim split join replace contains starts ends slice code_of char_of
+  - `code_of: "A"` is 65, and `char_of: 65` is `"A"`
+- `bytes`: binary data. A bytes value grows, and `b[i]` reads or sets one byte (0-255). `len:` and `for:` work on it.
+  - `bytes:` makes an empty one, `bytes: 16` sixteen zeros, `bytes: x` a copy of text, a list or other bytes
+  - `add_bytes: b, x` appends a byte, text, a list or bytes
+  - `add_int: b, n, size`, `set_int: b, at, n, size`, `get_int: b, at, size` handle little-endian numbers of 1, 2, 4 or 8
+    bytes. `get_int` is unsigned for 1, 2 and 4 and signed for 8; 8 bytes that don't fit a 63-bit int are an error.
+  - `slice_bytes: b, from, to`, `text_of: b` (a fail value if not UTF-8)
+  - `read_bytes: path`, `write_bytes: path, b` (also in `storage`)
+- `bits`: bit_and bit_or bit_xor bit_not shift_left shift_right, on ints
 - `list`: sort reverse range pop keys values has
 - `storage`: files and folders. Each gives a fail value if it can't be done.
-  - files: read, write (replaces), append, lines, exists, create_file (never replaces), delete_file
+  - files: read, write (replaces), append, lines, exists, create_file (never replaces), delete_file, read_bytes,
+    write_bytes, make_executable
   - folders: list_folder (the names inside, sorted), create_folder (with any missing parents), delete_folder (empty only; `delete_folder: path, true` deletes
     everything inside, without following links)
 - `file`: append exists remove lines (older, all but `remove` are also in `storage`)
