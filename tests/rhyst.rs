@@ -606,7 +606,13 @@ fn bootstraps() {
         let file = file.unwrap().path().to_string_lossy().replace('\\', "/");
         let theirs = build(env!("CARGO_BIN_EXE_rhyst"), &file, &exe("rust"), true);
         let ours = build(&path("stage2"), &file, &exe("self"), false);
-        assert!(theirs == ours, "{file} compiles differently with the self-hosted compiler");
+        // The two may carry different builds of the runtime, so only what was compiled is compared.
+        let program = |b: &[u8]| {
+            let trailer = b.len() - 32;
+            let start = u64::from_le_bytes(b[trailer..trailer + 8].try_into().unwrap()) as usize;
+            (b[start..trailer].to_vec(), b[trailer + 8..].to_vec())
+        };
+        assert!(program(&theirs) == program(&ours), "{file} compiles differently with the self-hosted compiler");
     }
     fs::remove_dir_all(&dir).unwrap();
 }
