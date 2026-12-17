@@ -411,7 +411,33 @@ print:; screenshot: "{d}/b.bmp"
     assert_eq!(at(95, 5), [255, 255, 255]);
     assert_eq!(a, fs::read(dir.join("b.bmp")).unwrap());
 
-    for (code, wanted) in [("fill: \"white\"", "there is no window yet"), ("window: \"t\", 10, 10\nfill: \"blurple\"", "'blurple' is not a color"), ("window: \"t\", 0, 10", "a window can't be 0 by 10")] {
+    fs::write(&src, format!(r##"use: gui.rhl
+window: "t", 100, 80
+fill: "white"
+theme: {{radius: 20}}
+rect: 0, 0, 60, 60, "#ff0000"
+theme: {{radius: 0, opacity: 50}}
+rect: 70, 0, 20, 20, "#000000"
+theme: {{opacity: 100, background: "#0000ff", border: "#00ff00", border_width: 4}}
+ok= button: 0, 60, 40, 20, ""
+theme:
+rect: 60, 60, 10, 10, "#ff0000"
+screenshot: "{d}/c.bmp"
+"##)).unwrap();
+    let out = Command::new(rhyst()).arg("run").arg(&src).env("RHYST_GUI", "headless").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let a = fs::read(dir.join("c.bmp")).unwrap();
+    let at = |x: usize, y: usize| &a[54 + (y * 100 + x) * 4..][..3];
+    assert_eq!(at(0, 0), [255, 255, 255], "rounded corner");
+    assert_eq!(at(30, 30), [0, 0, 255], "rounded middle");
+    assert_eq!(at(80, 10), [127, 127, 127], "half opacity");
+    assert_eq!(at(1, 70), [0, 255, 0], "border");
+    assert_eq!(at(20, 70), [255, 0, 0], "background");
+    assert_eq!(at(60, 60), [0, 0, 255], "reset");
+
+    fs::write(dir.join("junk.ttf"), "not a font").unwrap();
+    let junk = format!("theme: {{font: \"{d}/junk.ttf\"}}");
+    for (code, wanted) in [(junk.as_str(), "is not a TrueType font"), ("theme: {font: \"no such font at all\"}", "there is no font called"), ("theme: {sparkle: 1}", "no setting called 'sparkle'"), ("theme: \"neon\"", "no theme called 'neon'"), ("fill: \"white\"", "there is no window yet"), ("window: \"t\", 10, 10\nfill: \"blurple\"", "'blurple' is not a color"), ("window: \"t\", 0, 10", "a window can't be 0 by 10")] {
         fs::write(&src, format!("use: gui.rhl\n{code}\n")).unwrap();
         let out = Command::new(rhyst()).arg("run").arg(&src).env("RHYST_GUI", "headless").output().unwrap();
         let err = String::from_utf8_lossy(&out.stderr);
@@ -426,7 +452,7 @@ print:; screenshot: "{d}/b.bmp"
 fn gui_real_window() {
     let (dir, _) = scratch("window");
     let src = dir.join("t.rhy");
-    fs::write(&src, "use: console.rhl\nuse: gui.rhl\nwindow: \"t\", 200, 100\nfor: i, 1 to 5;\nfill: \"green\";\nframe:\nprint:; window_open:\nclose_window:\nprint:; window_open:\n").unwrap();
+    fs::write(&src, "use: console.rhl\nuse: gui.rhl\nwindow: \"t\", 200, 100\ntheme: {font: \"arial\"}\nlabel: 10, 10, \"Arial\"\nfor: i, 1 to 5;\nfill: \"green\";\nframe:\nprint:; window_open:\nclose_window:\nprint:; window_open:\n").unwrap();
     let out = Command::new(rhyst()).arg("run").arg(&src).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout).replace('\r', ""), "true\nfalse\n", "{}", String::from_utf8_lossy(&out.stderr));
     fs::remove_dir_all(&dir).unwrap();

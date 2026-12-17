@@ -69,7 +69,16 @@ Enable with `use: name.rhl`. `standard` is always on.
   - input: `mouse_x:`, `mouse_y:`, `mouse_down: button`, `clicked: button` (left by default), `scroll:`, `typed:`,
     `key_down: key`, `key_pressed: key` (keys: letters, digits, space, enter, escape, backspace, tab, delete, up, down,
     left, right, shift, ctrl, alt)
-  - colors are names like `"green"` or hex like `"#ff8800"`
+  - colors are names like `"green"` or hex like `"#ff8800"`. The color and size of `label:` are optional.
+  - `theme: {radius: 12, accent: "purple"}` changes how everything drawn after it looks. `theme: "dark"` and `theme: "light"`
+    are ready-made, and `theme:` alone resets. Settings:
+    - `font`: the name of an installed TrueType font (`"arial"`, `"open sans"`), a path to a `.ttf`, or `"default"` for the
+      built-in pixel font
+    - `text_size`, `text_color`
+    - `background`, `hover`, `pressed`: button colors. `field`: inside of text boxes and unticked checkboxes
+    - `border`, `border_width`, `radius` (corner radius, also for `rect:`)
+    - `accent`: sliders, ticked checkboxes, the focused text box. `track`: the empty part of a slider
+    - `opacity` (0 to 100), `shadow` (size in pixels, 0 is none)
   - `RHYST_GUI=headless` draws without opening a window, for tests
 - `bits`: bit_and bit_or bit_xor bit_not shift_left shift_right, on ints
 - `list`: sort reverse range pop keys values has

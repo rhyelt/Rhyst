@@ -2,6 +2,104 @@
 // Everything is drawn here into a buffer of 0xRRGGBB pixels. The backends at the bottom only
 // open a window, report input and put the buffer on screen.
 use super::*;
+#[path = "font.rs"]
+mod font;
+
+/// How things are drawn. Changed with theme:
+struct Look {
+    fonts: Vec<(String, font::Font)>,
+    font: Option<usize>, // None is the built-in pixel font
+    text_size: i64,
+    text_color: u32,
+    background: u32,
+    hover: u32,
+    pressed: u32,
+    field: u32,
+    border: u32,
+    border_width: i64,
+    radius: i64,
+    accent: u32,
+    track: u32,
+    opacity: i64,
+    shadow: i64,
+}
+impl Look {
+    fn reset(&mut self) {
+        (self.font, self.text_size, self.text_color) = (None, 16, 0x212121);
+        (self.background, self.hover, self.pressed, self.field) = (0xe8e8e8, 0xd6d6d6, 0xbdbdbd, 0xffffff);
+        (self.border, self.border_width, self.radius) = (0x757575, 1, 0);
+        (self.accent, self.track, self.opacity, self.shadow) = (0x1e88e5, 0xd6d6d6, 100, 0);
+    }
+    fn width(&mut self, t: &str, size: i64) -> i64 {
+        let Some(f) = self.font else { return text_width(t, size) };
+        let f = &mut self.fonts[f].1;
+        let size = size.clamp(4, 512);
+        t.split('\n').map(|l| (l.chars().map(|ch| f.glyph(ch, size).advance).sum::<i64>() + 63) / 64).max().unwrap_or(0)
+    }
+    fn height(&self, size: i64) -> i64 {
+        match self.font { None => 7 * scale(size), Some(f) => self.fonts[f].1.height(size.clamp(4, 512)) }
+    }
+}
+static mut LOOK: Option<Look> = None;
+unsafe fn look() -> &'static mut Look {
+    LOOK.get_or_insert_with(|| {
+        let mut l = Look { fonts: Vec::new(), font: None, text_size: 0, text_color: 0, background: 0, hover: 0, pressed: 0, field: 0, border: 0, border_width: 0, radius: 0, accent: 0, track: 0, opacity: 0, shadow: 0 };
+        l.reset();
+        l
+    })
+}
+unsafe fn style(c: &Ctx, a: &[V]) {
+    let l = look();
+    let Some(&v) = a.first() else { return l.reset() };
+    if kind(v) == STR {
+        l.reset();
+        match st(c, v) {
+            "light" => {}
+            "dark" => {
+                (l.text_color, l.background, l.hover, l.pressed, l.field) = (0xeeeeee, 0x3a3a3a, 0x4a4a4a, 0x2a2a2a, 0x2b2b2b);
+                (l.border, l.radius, l.accent, l.track) = (0x5a5a5a, 6, 0x64b5f6, 0x555555);
+            }
+            t => c.err(&format!("there is no theme called '{}'. The themes are light and dark", t)),
+        }
+        return
+    }
+    if kind(v) != MAP { wrong(c, v, format!("theme: takes a map like {{radius: 8}} or a theme like \"dark\", got {}", type_name(v))) }
+    for (k, x) in items(w(v, 0)).iter().zip(items(w(v, 1))) {
+        let x = *x;
+        match text(*k).as_str() {
+            "font" => {
+                let name = text(x);
+                l.font = if name == "default" { None } else if let Some(i) = l.fonts.iter().position(|f| f.0 == name) { Some(i) } else {
+                    match font::load(&name) {
+                        Ok(f) => { l.fonts.push((name, f)); Some(l.fonts.len() - 1) }
+                        Err(e) => c.err(&e),
+                    }
+                };
+            }
+            "text_size" => l.text_size = num(c, x).clamp(4, 512),
+            "text_color" => l.text_color = color(c, x),
+            "background" => l.background = color(c, x),
+            "hover" => l.hover = color(c, x),
+            "pressed" => l.pressed = color(c, x),
+            "field" => l.field = color(c, x),
+            "border" => l.border = color(c, x),
+            "border_width" => l.border_width = num(c, x).clamp(0, 256),
+            "radius" => l.radius = num(c, x).clamp(0, 16384),
+            "accent" => l.accent = color(c, x),
+            "track" => l.track = color(c, x),
+            "opacity" => l.opacity = num(c, x).clamp(0, 100),
+            "shadow" => l.shadow = num(c, x).clamp(0, 128),
+            key => c.err(&format!("theme: has no setting called '{}'. The settings are font, text_size, text_color, background, hover, pressed, field, border, border_width, radius, accent, track, opacity, shadow", key)),
+        }
+    }
+}
+/// Whether a point, in eighths of a pixel, is inside a rectangle with rounded corners.
+fn in_rounded(px: i64, py: i64, x: i64, y: i64, w: i64, h: i64, r: i64) -> bool {
+    if w <= 0 || h <= 0 || px < x * 8 || py < y * 8 || px >= (x + w) * 8 || py >= (y + h) * 8 { return false }
+    let r = r.min(w / 2).min(h / 2);
+    let (dx, dy) = (px - px.clamp((x + r) * 8, (x + w - r) * 8), py - py.clamp((y + r) * 8, (y + h - r) * 8));
+    dx * dx + dy * dy <= r * r * 64
+}
 
 #[derive(Default)]
 struct Input {
@@ -18,6 +116,7 @@ struct Gui {
     w: i64,
     h: i64,
     px: Vec<u32>,
+    opacity: i64,
     input: Input,
     back: Option<backend::Window>, // None when running headless
     next_frame: i64,
@@ -29,7 +128,7 @@ static mut GUI: Option<Gui> = None;
 
 unsafe fn gui(c: &Ctx) -> &'static mut Gui {
     match GUI.as_mut() {
-        Some(g) => g,
+        Some(g) => { g.opacity = look().opacity; g }
         None => c.err("there is no window yet. Open one first, like  window: \"My app\", 640, 480"),
     }
 }
@@ -56,18 +155,58 @@ unsafe fn color(c: &Ctx, v: V) -> u32 {
 }
 
 impl Gui {
+    /// `cover` goes from 0 (nothing) to 256 (solid).
     fn blend(&mut self, x: i64, y: i64, color: u32, cover: u32) {
+        let cover = cover * self.opacity as u32 / 100;
         if x < 0 || y < 0 || x >= self.w || y >= self.h || cover == 0 { return }
         let p = &mut self.px[(y * self.w + x) as usize];
-        if cover >= 16 { *p = color; return }
-        let mix = |s: u32| (((color >> s & 255) * cover + (*p >> s & 255) * (16 - cover)) / 16) << s;
+        if cover >= 256 { *p = color; return }
+        let mix = |s: u32| (((color >> s & 255) * cover + (*p >> s & 255) * (256 - cover)) / 256) << s;
         *p = mix(16) | mix(8) | mix(0);
     }
     fn rect(&mut self, x: i64, y: i64, w: i64, h: i64, color: u32) {
         for row in y.max(0)..(y + h).min(self.h) {
             let (a, b) = (x.max(0), (x + w).min(self.w));
-            if a < b { self.px[(row * self.w + a) as usize..(row * self.w + b) as usize].fill(color) }
+            if a >= b { continue }
+            if self.opacity == 100 { self.px[(row * self.w + a) as usize..(row * self.w + b) as usize].fill(color) }
+            else { for col in a..b { self.blend(col, row, color, 256) } }
         }
+    }
+    fn rounded(&mut self, x: i64, y: i64, w: i64, h: i64, r: i64, color: u32) {
+        let r = r.min(w / 2).min(h / 2);
+        if r <= 0 { return self.rect(x, y, w, h, color) }
+        self.rect(x, y + r, w, h - 2 * r, color);
+        for top in [y, y + h - r] {
+            self.rect(x + r, top, w - 2 * r, r, color);
+            for left in [x, x + w - r] {
+                self.shape(left, top, left + r - 1, top + r - 1, color, |px, py| in_rounded(px, py, x, y, w, h, r));
+            }
+        }
+    }
+    fn border(&mut self, x: i64, y: i64, w: i64, h: i64, r: i64, t: i64, color: u32) {
+        if t <= 0 || w <= 0 || h <= 0 { return }
+        let inside = |px: i64, py: i64| in_rounded(px, py, x, y, w, h, r) && !in_rounded(px, py, x + t, y + t, w - 2 * t, h - 2 * t, (r - t).max(0));
+        let band = r.max(t).min((h + 1) / 2);
+        let side = t.min((w + 1) / 2);
+        self.shape(x, y, x + w - 1, y + band - 1, color, inside);
+        self.shape(x, (y + h - band).max(y + band), x + w - 1, y + h - 1, color, inside);
+        self.shape(x, y + band, x + side - 1, y + h - band - 1, color, inside);
+        self.shape((x + w - side).max(x + side), y + band, x + w - 1, y + h - band - 1, color, inside);
+    }
+    fn shadow(&mut self, x: i64, y: i64, w: i64, h: i64, r: i64, size: i64) {
+        let before = self.opacity;
+        for i in (1..=size).rev() {
+            self.opacity = (before * 14 * (size - i + 1) / size).max(100) / 100;
+            self.rounded(x - i / 2, y - i / 2 + (size + 2) / 3, w + i, h + i, r + i / 2, 0x000000);
+        }
+        self.opacity = before;
+    }
+    /// The body of a widget: shadow, fill, then border.
+    fn panel(&mut self, l: &Look, x: i64, y: i64, w: i64, h: i64, r: i64, fill: u32, border: u32) {
+        if l.shadow > 0 { self.shadow(x, y, w, h, r, l.shadow) }
+        let t = l.border_width;
+        self.rounded(x + t, y + t, w - 2 * t, h - 2 * t, (r - t).max(0), fill);
+        self.border(x, y, w, h, r, t, border);
     }
     /// Fills the pixels in a box for which `inside` holds, smoothing edges with 4x4 samples.
     /// `inside` takes coordinates in eighths of a pixel.
@@ -80,7 +219,7 @@ impl Gui {
                         n += inside(x * 8 + sx * 2 + 1, y * 8 + sy * 2 + 1) as u32;
                     }
                 }
-                self.blend(x, y, color, n);
+                self.blend(x, y, color, n * 16);
             }
         }
     }
@@ -112,7 +251,24 @@ impl Gui {
             (u >= 0 && v >= 0 && w >= 0) || (u <= 0 && v <= 0 && w <= 0)
         });
     }
-    fn text(&mut self, x: i64, y: i64, t: &str, color: u32, size: i64) {
+    fn text(&mut self, l: &mut Look, x: i64, y: i64, t: &str, color: u32, size: i64) {
+        if let Some(f) = l.font {
+            let f = &mut l.fonts[f].1;
+            let size = size.clamp(4, 512);
+            let (mut pen, mut top) = (x * 64, y);
+            for ch in t.chars() {
+                if ch == '\n' { pen = x * 64; top += f.height(size); continue }
+                let g = f.glyph(ch, size);
+                for row in 0..g.h {
+                    for col in 0..g.w {
+                        let a = g.cover[(row * g.w + col) as usize] as u32;
+                        if a > 0 { self.blend(pen / 64 + g.left + col, top + g.top + row, color, a + a / 255) }
+                    }
+                }
+                pen += g.advance;
+            }
+            return
+        }
         let s = scale(size);
         let (mut cx, mut cy) = (x, y);
         for ch in t.chars() {
@@ -132,12 +288,6 @@ impl Gui {
     fn over(&self, x: i64, y: i64, w: i64, h: i64) -> bool {
         let (mx, my) = self.input.mouse;
         mx >= x && my >= y && mx < x + w && my < y + h
-    }
-    fn outline(&mut self, x: i64, y: i64, w: i64, h: i64, color: u32) {
-        self.rect(x, y, w, 1, color);
-        self.rect(x, y + h - 1, w, 1, color);
-        self.rect(x, y, 1, h, color);
-        self.rect(x + w - 1, y, 1, h, color);
     }
 }
 fn scale(size: i64) -> i64 { ((size + 4) / 8).clamp(1, 64) }
@@ -165,7 +315,7 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             let back = if environment("RHYST_GUI").as_deref() == Some("headless") { None } else {
                 match backend::Window::open(&title, w, h) { Ok(b) => Some(b), Err(e) => c.err(&format!("can't open a window: {}", e)) }
             };
-            GUI = Some(Gui { w, h, px: alloc::vec![0xffffff; (w * h) as usize], input: Input::default(), back, next_frame: 0, focus: None, drag: None });
+            GUI = Some(Gui { w, h, opacity: 100, px: alloc::vec![0xffffff; (w * h) as usize], input: Input::default(), back, next_frame: 0, focus: None, drag: None });
             TRUE
         }
         401 => b(GUI.as_ref().map_or(false, |g| !g.input.closed)),
@@ -193,7 +343,13 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             NONE
         }
         403 => { let col = color(c, a[0]); gui(c).px.fill(col); NONE }
-        404 => { let col = color(c, a[4]); gui(c).rect(num(c, a[0]), num(c, a[1]), num(c, a[2]), num(c, a[3]), col); NONE }
+        404 => {
+            let col = color(c, a[4]);
+            let (x, y, w, h) = (num(c, a[0]), num(c, a[1]), num(c, a[2]), num(c, a[3]));
+            let (g, l) = (gui(c), look());
+            if l.shadow > 0 && w > 0 && h > 0 { g.shadow(x, y, w, h, l.radius, l.shadow) }
+            g.rounded(x, y, w, h, l.radius, col); NONE
+        }
         405 => { let col = color(c, a[3]); gui(c).circle(num(c, a[0]), num(c, a[1]), num(c, a[2]).clamp(0, 32768), col); NONE }
         406 => {
             let col = color(c, a[4]);
@@ -206,21 +362,22 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             let p = [0, 1, 2, 3, 4, 5].map(|i| num(c, a[i]).clamp(-32768, 32768));
             gui(c).triangle([(p[0], p[1]), (p[2], p[3]), (p[4], p[5])], col); NONE
         }
-        408 => { let col = color(c, a[2]); gui(c).blend(num(c, a[0]), num(c, a[1]), col, 16); NONE }
+        408 => { let col = color(c, a[2]); gui(c).blend(num(c, a[0]), num(c, a[1]), col, 256); NONE }
         409 => {
-            let col = color(c, a[3]);
-            let size = a.get(4).map_or(16, |v| num(c, *v));
+            let col = a.get(3).map_or(look().text_color, |v| color(c, *v));
+            let size = a.get(4).map_or(look().text_size, |v| num(c, *v));
             let t = text(a[2]);
-            gui(c).text(num(c, a[0]), num(c, a[1]), &t, col, size); NONE
+            gui(c).text(look(), num(c, a[0]), num(c, a[1]), &t, col, size); NONE
         }
         410 => {
             let (x, y, w, h) = (num(c, a[0]), num(c, a[1]), num(c, a[2]), num(c, a[3]));
             let t = text(a[4]);
-            let g = gui(c);
+            let (g, l) = (gui(c), look());
             let over = g.over(x, y, w, h);
-            g.rect(x, y, w, h, if over && g.input.down[0] { 0xbdbdbd } else if over { 0xd6d6d6 } else { 0xe8e8e8 });
-            g.outline(x, y, w, h, 0x757575);
-            g.text(x + (w - text_width(&t, 16)) / 2, y + (h - 14) / 2, &t, 0x212121, 16);
+            let fill = if over && g.input.down[0] { l.pressed } else if over { l.hover } else { l.background };
+            g.panel(l, x, y, w, h, l.radius, fill, l.border);
+            let (tw, th) = (l.width(&t, l.text_size), l.height(l.text_size));
+            g.text(l, x + (w - tw) / 2, y + (h - th) / 2, &t, l.text_color, l.text_size);
             let hit = over && g.input.clicked[0];
             if hit { g.input.clicked[0] = false }
             b(hit)
@@ -229,22 +386,22 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             let (x, y) = (num(c, a[0]), num(c, a[1]));
             let t = text(a[2]);
             let mut on = !matches!(a[3], FALSE | NONE | 1);
-            let g = gui(c);
-            if g.over(x, y, 28 + text_width(&t, 16), 20) && g.input.clicked[0] { on = !on; g.input.clicked[0] = false }
-            g.rect(x, y, 20, 20, if on { 0x1e88e5 } else { 0xffffff });
-            g.outline(x, y, 20, 20, 0x757575);
+            let (g, l) = (gui(c), look());
+            if g.over(x, y, 28 + l.width(&t, l.text_size), 20) && g.input.clicked[0] { on = !on; g.input.clicked[0] = false }
+            g.panel(l, x, y, 20, 20, l.radius.min(10), if on { l.accent } else { l.field }, if on { l.accent } else { l.border });
             if on {
                 g.line((x + 4, y + 10), (x + 8, y + 14), 3, 0xffffff);
                 g.line((x + 8, y + 14), (x + 15, y + 5), 3, 0xffffff);
             }
-            g.text(x + 28, y + 3, &t, 0x212121, 16);
+            let th = l.height(l.text_size);
+            g.text(l, x + 28, y + (20 - th) / 2, &t, l.text_color, l.text_size);
             b(on)
         }
         412 => {
             let (x, y, w) = (num(c, a[0]), num(c, a[1]), num(c, a[2]).max(20));
             let (mut value, min, max) = (num(c, a[3]), num(c, a[4]), num(c, a[5]));
             if min > max { c.err(&format!("slider: the smallest value {} is bigger than the largest {}", min, max)) }
-            let g = gui(c);
+            let (g, l) = (gui(c), look());
             if g.input.clicked[0] && g.over(x, y, w, 20) { g.drag = Some((x, y)) }
             if g.drag == Some((x, y)) {
                 let along = (g.input.mouse.0 - x - 10).clamp(0, w - 20);
@@ -252,17 +409,20 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             }
             value = value.clamp(min, max);
             let knob = x + 10 + if max > min { (value - min) * (w - 20) / (max - min) } else { 0 };
-            g.rect(x + 10, y + 8, w - 20, 4, 0xd6d6d6);
-            g.rect(x + 10, y + 8, knob - x - 10, 4, 0x1e88e5);
-            g.circle(knob, y + 10, 10, 0x1e88e5);
+            g.rounded(x + 10, y + 8, w - 20, 4, l.radius.min(2), l.track);
+            g.rounded(x + 10, y + 8, knob - x - 10, 4, l.radius.min(2), l.accent);
+            if l.shadow > 0 { g.shadow(knob - 10, y, 20, 20, 10, l.shadow) }
+            g.circle(knob, y + 10, 10, l.accent);
             int(value)
         }
         413 => {
             let (x, y, w) = (num(c, a[0]), num(c, a[1]), num(c, a[2]));
             let mut t = text(a[3]);
-            let g = gui(c);
+            let (g, l) = (gui(c), look());
+            let th = l.height(l.text_size);
+            let h = (th + 12).max(28);
             if g.input.clicked[0] {
-                if g.over(x, y, w, 28) { g.focus = Some((x, y)) } else if g.focus == Some((x, y)) { g.focus = None }
+                if g.over(x, y, w, h) { g.focus = Some((x, y)) } else if g.focus == Some((x, y)) { g.focus = None }
             }
             let focused = g.focus == Some((x, y));
             if focused {
@@ -273,13 +433,17 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
                     if k == "backspace" { t.pop(); }
                 }
             }
-            g.rect(x, y, w, 28, 0xffffff);
-            g.outline(x, y, w, 28, if focused { 0x1e88e5 } else { 0x9e9e9e });
+            g.panel(l, x, y, w, h, l.radius, l.field, if focused { l.accent } else { l.border });
             // Long text shows its end, where the typing happens.
-            let room = ((w - 16) / 12).max(0) as usize;
-            let shown: String = t.chars().skip(t.chars().count().saturating_sub(room)).collect();
-            g.text(x + 6, y + 7, &shown, 0x212121, 16);
-            if focused { g.rect(x + 7 + text_width(&shown, 16), y + 5, 2, 18, 0x1e88e5) }
+            let pad = 6 + (l.radius.min(h / 2) / 3);
+            let mut shown: &str = &t;
+            while !shown.is_empty() && l.width(shown, l.text_size) > w - 2 * pad - 4 {
+                let mut rest = shown.chars();
+                rest.next();
+                shown = rest.as_str();
+            }
+            g.text(l, x + pad, y + (h - th) / 2, shown, l.text_color, l.text_size);
+            if focused { g.rect(x + pad + 1 + l.width(shown, l.text_size), y + (h - th) / 2 - 2, 2, th + 4, l.accent) }
             c.str(&t)
         }
         414 => {
@@ -302,7 +466,7 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
                 let line = start + stride * if h > 0 { h - 1 - row } else { row } as usize;
                 for col in 0..w {
                     let i = line + col as usize * bits / 8;
-                    g.blend(x + col, y + row, (d[i + 2] as u32) << 16 | (d[i + 1] as u32) << 8 | d[i] as u32, 16);
+                    g.blend(x + col, y + row, (d[i + 2] as u32) << 16 | (d[i + 1] as u32) << 8 | d[i] as u32, 256);
                 }
             }
             TRUE
@@ -344,9 +508,10 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             sys(3, fd as usize, 0, 0, 0, 0, 0);
             TRUE
         }
+        429 => { style(c, a); NONE }
         _ => {
-            let size = a.get(1).map_or(16, |v| num(c, *v));
-            int(text_width(&text(a[0]), size))
+            let size = a.get(1).map_or(look().text_size, |v| num(c, *v));
+            int(look().width(&text(a[0]), size))
         }
     }
 }

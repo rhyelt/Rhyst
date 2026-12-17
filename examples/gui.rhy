@@ -3,18 +3,28 @@ use: gui.rhl
 window: "Rhyst", 640, 420
 name= ""
 size= 80
+round= 12
 outline= false
+dark= false
 
 while:; window_open: |;
-fill: "white";
-if: outline; circle:; 460, 200, size + 6, "black"; end:
+theme: "light";
+paper= "white";
+ink= "black";
+if: dark; theme: "dark"; paper= "#1f1f1f"; ink= "white"; end:
+theme: {radius: round};
+fill: paper;
+if: outline; circle:; 460, 200, size + 6, ink; end:
 circle: 460, 200, size, "green";
-label: 30, 30, "Hello from Rhyst!", "black", 24;
-label: 30, 100, "Your name", "dark_gray";
-name= textbox: 30, 124, 240, name;
-label: 30, 180, "Circle size", "dark_gray";
-size= slider: 30, 204, 240, size, 20, 150;
-outline= checkbox: 30, 260, "Outline", outline;
-if:; button: 30, 320, 140, 40, "Say hi" | ; window_title:; "Hi " & name; end:
+label: 30, 30, "Hello from Rhyst!", ink, 24;
+label: 30, 90, "Your name";
+name= textbox: 30, 114, 240, name;
+label: 30, 162, "Circle size";
+size= slider: 30, 184, 240, size, 20, 150;
+label: 30, 222, "Corner radius";
+round= slider: 30, 244, 240, round, 0, 20;
+outline= checkbox: 30, 288, "Outline", outline;
+dark= checkbox: 160, 288, "Dark", dark;
+if:; button: 30, 340, 140, 40, "Say hi" | ; window_title:; "Hi " & name; end:
 if:; key_pressed: "escape" | ; close_window: |; break; end:
 frame:
