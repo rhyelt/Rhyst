@@ -978,6 +978,92 @@ unsafe fn write_file(c: &mut Ctx, p: V, data: V, flags: usize) -> V {
     sys(3, fd as usize, 0, 0, 0, 0, 0);
     TRUE
 }
+#[cfg(not(windows))]
+unsafe fn is_folder(p: &str) -> bool {
+    let z = String::from(p) + "\0";
+    let fd = sys(2, z.as_ptr() as usize, 0o200000, 0, 0, 0, 0);
+    if fd >= 0 { sys(3, fd as usize, 0, 0, 0, 0, 0); }
+    fd >= 0
+}
+/// Names inside a folder. None if it can't be read or is a link to somewhere else.
+#[cfg(not(windows))]
+unsafe fn entries(p: &str) -> Option<Vec<String>> {
+    let z = String::from(p) + "\0";
+    let fd = sys(2, z.as_ptr() as usize, 0o600000, 0, 0, 0, 0); // O_DIRECTORY | O_NOFOLLOW
+    if fd < 0 { return None }
+    let mut names = Vec::new();
+    let mut buf = [0u8; 4096];
+    let n = loop {
+        let n = sys(217, fd as usize, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0);
+        if n <= 0 { break n }
+        let mut at = 0;
+        while at < n as usize {
+            let name = buf.as_ptr().add(at + 19);
+            let t = core::str::from_utf8(core::slice::from_raw_parts(name, strlen(name)));
+            match t {
+                Ok("." | "..") => {}
+                Ok(t) => names.push(String::from(t)),
+                Err(_) => { sys(3, fd as usize, 0, 0, 0, 0, 0); return None }
+            }
+            at += u16::from_le_bytes([buf[at + 16], buf[at + 17]]) as usize;
+        }
+    };
+    sys(3, fd as usize, 0, 0, 0, 0, 0);
+    if n < 0 { None } else { Some(names) }
+}
+/// Deletes a file or a link itself. False for a real folder.
+#[cfg(not(windows))]
+unsafe fn unlink_entry(p: &str) -> bool {
+    let z = String::from(p) + "\0";
+    sys(87, z.as_ptr() as usize, 0, 0, 0, 0, 0) == 0
+}
+#[cfg(windows)]
+use win::{entries, is_folder, unlink_entry};
+unsafe fn remove_folder(p: &str) -> bool {
+    let z = String::from(p) + "\0";
+    sys(84, z.as_ptr() as usize, 0, 0, 0, 0, 0) == 0
+}
+/// Links inside the folder are deleted, never followed.
+unsafe fn remove_tree(p: &str) -> bool {
+    let Some(names) = entries(p) else { return false };
+    for n in names {
+        let child = format!("{}/{}", p, n);
+        if !unlink_entry(&child) && !remove_tree(&child) { return false }
+    }
+    remove_folder(p)
+}
+unsafe fn create_file(c: &mut Ctx, p: V) -> V {
+    let z = path(c, p);
+    let fd = sys(2, z.as_ptr() as usize, 0o301, 0o644, 0, 0, 0); // fails if it already exists
+    if fd < 0 { return c.fail(&format!("can't create {}: it already exists or the location can't be written", s(p))) }
+    sys(3, fd as usize, 0, 0, 0, 0, 0);
+    TRUE
+}
+unsafe fn create_folder(c: &mut Ctx, p: V) -> V {
+    let full = st(c, p);
+    // Missing parent folders are created too.
+    let ends = full.char_indices().filter(|x| x.1 == '/' || (cfg!(windows) && x.1 == '\\')).map(|x| x.0).chain([full.len()]);
+    for end in ends {
+        if end == 0 { continue }
+        let z = String::from(&full[..end]) + "\0";
+        sys(83, z.as_ptr() as usize, 0o755, 0, 0, 0, 0);
+    }
+    if !full.is_empty() && is_folder(full) { TRUE } else { c.fail(&format!("can't create folder {}", full)) }
+}
+unsafe fn delete_folder(c: &mut Ctx, a: &[V]) -> V {
+    let given = st(c, a[0]);
+    let all = match a.get(1) {
+        None | Some(&FALSE) => false,
+        Some(&TRUE) => true,
+        Some(v) => c.err(&format!("the second parameter of delete_folder: is true or false, got {}", type_name(*v))),
+    };
+    // A trailing slash would make a link resolve to the folder it points at.
+    let p = given.trim_end_matches(|ch| ch == '/' || (cfg!(windows) && ch == '\\'));
+    let ok = !p.is_empty() && if all { remove_tree(p) } else { remove_folder(p) };
+    if ok { TRUE }
+    else if all { c.fail(&format!("can't delete folder {}", given)) }
+    else { c.fail(&format!("can't delete folder {}: it must exist and be empty (add , true to delete what is inside)", given)) }
+}
 const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
 unsafe fn paint(c: &mut Ctx, name: V, v: V, base: usize) -> V {
     let n = st(c, name);
@@ -1273,6 +1359,9 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         182 => write_file(c, a[0], a[1], 0o2101),
         183 => { let z = path(c, a[0]); b(sys(21, z.as_ptr() as usize, 0, 0, 0, 0, 0) == 0) }
         184 => { let z = path(c, a[0]); if sys(87, z.as_ptr() as usize, 0, 0, 0, 0, 0) == 0 { TRUE } else { c.fail(&format!("can't delete {}", s(a[0]))) } }
+        186 => create_file(c, a[0]),
+        187 => create_folder(c, a[0]),
+        188 => delete_folder(c, &a),
         185 => {
             let t = read_file(c, a[0]);
             if kind(t) == FAIL { return t }

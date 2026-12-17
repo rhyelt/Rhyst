@@ -14,6 +14,11 @@ extern "system" {
     fn CloseHandle(h: H) -> i32;
     fn SetFilePointerEx(h: H, to: i64, now: *mut i64, from: u32) -> i32;
     fn DeleteFileW(path: *const u16) -> i32;
+    fn CreateDirectoryW(path: *const u16, sec: *mut c_void) -> i32;
+    fn RemoveDirectoryW(path: *const u16) -> i32;
+    fn FindFirstFileW(pattern: *const u16, data: *mut u32) -> H;
+    fn FindNextFileW(h: H, data: *mut u32) -> i32;
+    fn FindClose(h: H) -> i32;
     fn GetFileAttributesW(path: *const u16) -> u32;
     fn VirtualAlloc(at: usize, len: usize, kind: u32, protect: u32) -> usize;
     fn VirtualFree(at: usize, len: usize, kind: u32) -> i32;
@@ -64,6 +69,39 @@ unsafe fn narrow(p: *const u16) -> (String, usize) {
     (String::from_utf16_lossy(core::slice::from_raw_parts(p, n)), n)
 }
 
+unsafe fn attributes(p: &str) -> u32 {
+    let z: Vec<u16> = p.encode_utf16().chain([0]).collect();
+    GetFileAttributesW(z.as_ptr())
+}
+pub unsafe fn is_folder(p: &str) -> bool {
+    let a = attributes(p);
+    a != u32::MAX && a & 0x10 != 0
+}
+/// Names inside a folder. None if it can't be read or is a link to somewhere else.
+pub unsafe fn entries(p: &str) -> Option<Vec<String>> {
+    let a = attributes(p);
+    if a == u32::MAX || a & 0x10 == 0 || a & 0x400 != 0 { return None }
+    let z: Vec<u16> = p.encode_utf16().chain("/*".encode_utf16()).chain([0]).collect();
+    let mut data = [0u32; 148];
+    let h = FindFirstFileW(z.as_ptr(), data.as_mut_ptr());
+    if h == -1 { return None }
+    let mut names = Vec::new();
+    loop {
+        let name = narrow((data.as_ptr() as *const u16).add(22)).0;
+        if name != "." && name != ".." { names.push(name) }
+        if FindNextFileW(h, data.as_mut_ptr()) == 0 { break }
+    }
+    FindClose(h);
+    Some(names)
+}
+/// Deletes a file or a link itself (including a junction). False for a real folder.
+pub unsafe fn unlink_entry(p: &str) -> bool {
+    let z: Vec<u16> = p.encode_utf16().chain([0]).collect();
+    let a = attributes(p);
+    if a != u32::MAX && a & 0x410 == 0x410 { return RemoveDirectoryW(z.as_ptr()) != 0 }
+    DeleteFileW(z.as_ptr()) != 0
+}
+
 pub unsafe fn sys(n: usize, a: usize, b: usize, c: usize, d: usize, _e: usize, _f: usize) -> isize {
     let mut done = 0u32;
     let null = core::ptr::null_mut();
@@ -73,6 +111,7 @@ pub unsafe fn sys(n: usize, a: usize, b: usize, c: usize, d: usize, _e: usize, _
         2 => {
             let (access, how) = match b {
                 0 => (0x8000_0000, 3),      // read an existing file
+                0o301 => (0x4000_0000, 1),   // create, failing if it exists
                 0o2101 => (4, 4),           // append, creating it if needed
                 _ => (0x4000_0000, 2),      // write, replacing it
             };
@@ -116,6 +155,8 @@ pub unsafe fn sys(n: usize, a: usize, b: usize, c: usize, d: usize, _e: usize, _
             0
         }
         60 => ExitThread(0),
+        83 => if CreateDirectoryW(wide(a).as_ptr(), null) != 0 { 0 } else { -1 },
+        84 => if RemoveDirectoryW(wide(a).as_ptr()) != 0 { 0 } else { -1 },
         87 => if DeleteFileW(wide(a).as_ptr()) != 0 { 0 } else { -1 },
         202 => {
             if b == 1 { WakeByAddressAll(a); return 0 }

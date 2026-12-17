@@ -1,0 +1,15 @@
+use: console.rhl
+use: storage.rhl
+
+dir= "/tmp/rhyst-storage-example"
+print:; create_folder: dir & "/notes/old"
+path= dir & "/notes/todo.txt"
+print:; create_file: path
+write: path, "buy milk\n"
+append: path, "fix bug\n"
+print:; lines: path
+print:; exists: path
+print:; delete_file: path
+print:; exists: path
+print:; delete_folder: dir, true
+print:; exists: dir

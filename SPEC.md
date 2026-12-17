@@ -51,7 +51,11 @@ Enable with `use: name.rhl`. `standard` is always on.
 - `math`: abs min max floor ceil round sqrt pow
 - `text`: upper lower trim split join replace contains starts ends slice
 - `list`: sort reverse range pop keys values has
-- `file`: append exists remove lines
+- `storage`: files and folders. Each gives a fail value if it can't be done.
+  - files: read, write (replaces), append, lines, exists, create_file (never replaces), delete_file
+  - folders: create_folder (with any missing parents), delete_folder (empty only; `delete_folder: path, true` deletes
+    everything inside, without following links)
+- `file`: append exists remove lines (older, all but `remove` are also in `storage`)
 - `time`: now clock sleep
 - `random`: random pick
 - `system`: args env exit

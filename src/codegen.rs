@@ -29,8 +29,10 @@ const BUILTINS: &[(&str, &str, u32, usize, usize)] = &[
     ("sort", "list", 160, 1, 1), ("reverse", "list", 161, 1, 1), ("range", "list", 162, 2, 2),
     ("pop", "list", 163, 1, 1), ("keys", "list", 164, 1, 1), ("values", "list", 165, 1, 1),
     ("has", "list", 146, 2, 2),
-    ("append", "file", 182, 2, 2), ("exists", "file", 183, 1, 1), ("remove", "file", 184, 1, 1),
-    ("lines", "file", 185, 1, 1),
+    ("append", "file|storage", 182, 2, 2), ("exists", "file|storage", 183, 1, 1), ("remove", "file", 184, 1, 1),
+    ("lines", "file|storage", 185, 1, 1),
+    ("create_file", "storage", 186, 1, 1), ("create_folder", "storage", 187, 1, 1),
+    ("delete_file", "storage", 184, 1, 1), ("delete_folder", "storage", 188, 1, 2),
     ("now", "time", 200, 0, 0), ("clock", "time", 201, 0, 0), ("sleep", "time", 202, 1, 1),
     ("random", "random", 220, 2, 2), ("pick", "random", 221, 1, 1),
     ("args", "system", 240, 0, 0), ("env", "system", 241, 1, 1),
@@ -46,7 +48,7 @@ const BUILTINS: &[(&str, &str, u32, usize, usize)] = &[
     ("secret", "console", 296, 0, 1), ("confirm", "console", 297, 1, 1), ("rule", "console", 298, 0, 1),
     ("to_json", "json", 260, 1, 1), ("parse_json", "json", 261, 1, 1),
 ];
-pub const LIBS: &[&str] = &["standard", "console", "math", "text", "list", "file", "time", "random", "system", "json"];
+pub const LIBS: &[&str] = &["standard", "console", "math", "text", "list", "file", "storage", "time", "random", "system", "json"];
 
 #[derive(Clone, Copy)]
 enum Slot {
@@ -1049,8 +1051,9 @@ impl<'a> Gen<'a> {
         let Some(b) = BUILTINS.iter().find(|b| b.0 == name) else {
             return Err((line, format!("there is no function called '{name}'")));
         };
-        if b.1 != "standard" && !self.libs.contains(b.1) {
-            return Err((line, format!("{name}: is in the {0} library. Add  use: {0}.rhl  at the top", b.1)));
+        if b.1 != "standard" && !b.1.split('|').any(|l| self.libs.contains(l)) {
+            // A function in several libraries is suggested from the newest.
+            return Err((line, format!("{name}: is in the {0} library. Add  use: {0}.rhl  at the top", b.1.rsplit('|').next().unwrap())));
         }
         if n < b.3 || n > b.4 {
             return Err((line, format!("{name}: takes {} parameter(s), got {n}", b.3)));

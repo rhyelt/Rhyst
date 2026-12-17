@@ -16,8 +16,8 @@ print:; fib: 32
 
 Download from [Releases](https://github.com/rhyelt/Rhyst/releases). Each is a single file with nothing to install.
 
-- Linux x86_64: `rhyst-0.1.0-linux-x86_64` (static ELF). Run `chmod +x` on it first.
-- Windows x86_64: `rhyst-0.1.0-windows-x86_64.exe`. New in this release, and so far tested under Wine only.
+- Linux x86_64: `rhyst-0.1.1-linux-x86_64` (static ELF). Run `chmod +x` on it first.
+- Windows x86_64: `rhyst-0.1.1-windows-x86_64.exe`. So far tested under Wine only.
 
 ## Use
 
@@ -57,7 +57,7 @@ scripts/build-windows.sh       # rhyst.exe, cross-compiled from Linux
 
 ## Status
 
-0.1.0 is an early release. Expect bugs and breaking changes. What is missing is listed under "Not built yet" and
+0.1.1 is an early release. Expect bugs and breaking changes. What is missing is listed under "Not built yet" and
 "Known limits" in [SPEC.md](SPEC.md).
 
 ## License

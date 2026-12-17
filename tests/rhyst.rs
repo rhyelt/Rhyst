@@ -14,7 +14,7 @@ fn example(name: &str) {
 macro_rules! examples {
     ($($name:ident)*) => { $( #[test] fn $name() { example(stringify!($name)) } )* };
 }
-examples!(console hello add fizzbuzz syntax shapes money workers errors collections gc);
+examples!(console hello add fizzbuzz syntax shapes money workers errors collections gc storage);
 
 #[test]
 fn libraries() {
@@ -163,5 +163,35 @@ fn build_never_overwrites_the_source() {
         assert!(!status.status.success());
         assert_eq!(fs::read_to_string(dir.join("keep.rhy")).unwrap(), "x= 1");
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn storage_library() {
+    let dir = std::env::temp_dir().join(format!("rhyst-{}-storage", std::process::id()));
+    let (inside, outside) = (dir.join("inside"), dir.join("outside"));
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("precious.txt"), "keep").unwrap();
+    let d = inside.display().to_string().replace('\\', "/");
+    let setup = format!("use: console.rhl\nuse: storage.rhl\nd= \"{d}\"\n");
+    let go = |body: &str| {
+        let path = dir.join("t.rhy");
+        fs::write(&path, format!("{setup}{body}")).unwrap();
+        let (ok, out, err) = run(path.to_str().unwrap());
+        assert!(ok, "{err}");
+        out
+    };
+    assert_eq!(go("print:; create_folder: d & \"/a/b\""), "true\n");
+    assert!(inside.join("a/b").is_dir());
+    assert_eq!(go("print:; create_file: d & \"/a/f.txt\""), "true\n");
+    fs::write(inside.join("a/f.txt"), "data").unwrap();
+    // create_file: never replaces, and delete_folder: without true never removes contents.
+    go("x= create_file: d & \"/a/f.txt\"\ny= delete_folder: d\nprint: 1");
+    assert_eq!(fs::read_to_string(inside.join("a/f.txt")).unwrap(), "data");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, inside.join("a/link")).unwrap();
+    assert_eq!(go("print:; delete_folder: d, true"), "true\n");
+    assert!(!inside.exists());
+    assert_eq!(fs::read_to_string(outside.join("precious.txt")).unwrap(), "keep");
     fs::remove_dir_all(&dir).unwrap();
 }
