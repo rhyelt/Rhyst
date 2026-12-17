@@ -19,8 +19,7 @@ Download from [Releases](https://github.com/rhyelt/Rhyst/releases). Each is a si
 - Linux x86_64: `rhyst-0.4.0-linux-x86_64` (static ELF). Run `chmod +x` on it first.
 - Windows x86_64: `rhyst-0.4.0-windows-x86_64.exe`. Tested on Windows by CI.
 
-Rhyst is self-hosted: `rhyst-self-0.4.0-*` is the same compiler written in Rhyst, compiled by itself. It doesn't have the
-optimizer yet, so use the builds above if you want the fastest programs. Its source is in [bootstrap/](bootstrap/).
+Both are the self-hosted compiler: written in Rhyst ([bootstrap/](bootstrap/)) and compiled by itself.
 
 ## Use
 

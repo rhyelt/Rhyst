@@ -6,12 +6,13 @@ use: bytes.rhl
 use: storage.rhl
 use: system.rhl
 use: random.rhl
+use: time.rhl
 use: codegen.rhl
 
 VERSION= "0.4.0", cst
 ME= self_path: |
 WINDOWS= ends:; lower_case: ME | , ".exe" |
-HELP= "rhyst - the Rhyst compiler (self-hosted)\n\n  rhyst build app.rhy [-o name]                compile to a native executable\n  rhyst run app.rhy [args...]                compile and run\n  rhyst check app.rhy                        report errors without building\n  rhyst new myapp                            create a new project folder\n  rhyst test [dir]                           run every *_test.rhy\n  rhyst version | help"
+HELP= "rhyst - the Rhyst compiler\n\n  rhyst build app.rhy [-o name]                compile to a native executable\n  rhyst run app.rhy [args...]                compile and run\n  rhyst check app.rhy                        report errors without building\n  rhyst new myapp                            create a new project folder\n  rhyst test [dir]                           run every *_test.rhy\n  rhyst bench app.rhy                        time the program\n  rhyst version | help"
 
 define: lower_case, s;
   t= replace: s, ".EXE", ".exe";
@@ -162,6 +163,11 @@ end:
 
 define: compile, path;
   load_program: path;
+  // RHYST_PLAIN=1 turns the optimizer off. //
+  plain= env: "RHYST_PLAIN";
+  if: plain != none;
+    global OPTIMIZE= false;
+  end:
   made= generate: |;
   me= read_bytes: ME;
   size= len: me;
@@ -216,30 +222,12 @@ define: execute, file, rest;
   image= compile: file;
   exe= temp_program: |;
   save: image, exe;
-  code= 1;
-  count= len: rest;
-  if: count == 0;
-    code= run_program: exe;
-  elif: count == 1;
-    code= run_program: exe, rest[0];
-  elif: count == 2;
-    code= run_program: exe, rest[0], rest[1];
-  elif: count == 3;
-    code= run_program: exe, rest[0], rest[1], rest[2];
-  elif: count == 4;
-    code= run_program: exe, rest[0], rest[1], rest[2], rest[3];
-  elif: count == 5;
-    code= run_program: exe, rest[0], rest[1], rest[2], rest[3], rest[4];
-  elif: count == 6;
-    code= run_program: exe, rest[0], rest[1], rest[2], rest[3], rest[4], rest[5];
-  else;
-    delete_file: exe;
-    quit: "error: the self-hosted compiler passes up to 6 arguments to run. Use build, then run the program";
-  end:
+  code= run_program: exe, rest;
   delete_file: exe;
   kind= type: code;
   if: kind == "fail";
     why= text: code;
+    why= replace: why, "fail: ", "";
     quit:; "error: can't run program: " & why |;
   end:
   return: code
@@ -258,13 +246,32 @@ define: build, given;
   count= len: given;
   while: i < count;
     o= given[i];
-    if: o != "-o";
+    value= none;
+    if: i + 1 < count;
+      value= given[i + 1];
+    end:
+    if: o == "-o";
+      if: value == none;
+        quit: "error: -o needs a name";
+      end:
+      out= clean: value;
+    elif: o == "-f";
+      target= "elf64";
+      if: WINDOWS;
+        target= "win64";
+      end:
+      known= value == "elf64" or value == "elf32" or value == "win64" or value == "win32";
+      if: not known;
+        quit: "error: -f needs elf64, elf32, win64 or win32";
+      end:
+      if: value != target;
+        quit:; "error: this build of rhyst can't target " & value & ". It builds " & target & " programs" |;
+      end:
+    elif: o == "--release" or o == "--pgo" or o == "--small" or o == "--native" or o == "--debug";
+      quit:; "error: " & o & " is planned but not built yet" |;
+    else;
       quit:; "error: unknown option " & o |;
     end:
-    if: i + 1 >= count;
-      quit: "error: -o needs a name";
-    end:
-    out= clean: given[i + 1];
     i= i + 2;
   end:
   if: WINDOWS;
@@ -313,6 +320,22 @@ define: run_tests, dir;
   return: 0
 end:
 
+define: bench, file;
+  t= clock: |;
+  compile: file;
+  compiled= clock: |;
+  compiled= compiled - t;
+  t= clock: |;
+  code= execute: file, [];
+  total= clock: |;
+  ran= total - t - compiled;
+  if: ran < 0;
+    ran= 0;
+  end:
+  error:; "compile: " & compiled & "ms\nrun:     " & ran & "ms" |;
+  return: code
+end:
+
 define: cli, given;
   count= len: given;
   if: count == 0;
@@ -323,8 +346,10 @@ define: cli, given;
   if: cmd == "help";
     print: HELP;
     return: 0;
+  elif: cmd == "fmt";
+    quit: "error: fmt is planned but not built yet";
   elif: cmd == "version";
-    print:; "rhyst " & VERSION & " (self-hosted)" |;
+    print:; "rhyst " & VERSION |;
     return: 0;
   elif: cmd == "test";
     dir= ".";
@@ -333,7 +358,7 @@ define: cli, given;
     end:
     code= run_tests: dir;
     return: code;
-  elif: cmd == "build" or cmd == "run" or cmd == "check" or cmd == "new";
+  elif: cmd == "build" or cmd == "run" or cmd == "check" or cmd == "new" or cmd == "bench";
     if: count < 2;
       quit:; "error: missing file name\n\n" & HELP |;
     end:
@@ -348,6 +373,9 @@ define: cli, given;
     elif: cmd == "check";
       compile: file;
       return: 0;
+    elif: cmd == "bench";
+      code= bench: file;
+      return: code;
     end:
     there= exists: file;
     if: there;

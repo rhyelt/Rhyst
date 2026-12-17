@@ -579,7 +579,7 @@ fn gui_real_clipboard_and_windows() {
 }
 
 /// The compiler in bootstrap/ is written in Rhyst. It must compile itself to a fixed point, and
-/// produce byte for byte what the Rust compiler produces with its optimizer off.
+/// produce byte for byte what the Rust compiler produces, optimizer included.
 #[test]
 fn bootstraps() {
     if under_wine() {
@@ -587,25 +587,25 @@ fn bootstraps() {
     }
     let (dir, _) = scratch("bootstrap");
     let exe = |name: &str| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-    let build = |compiler: &str, source: &str, out: &std::path::Path, plain: bool| {
-        let mut c = Command::new(compiler);
-        c.args(["build", source, "-o"]).arg(out);
-        if plain {
-            c.env("RHYST_PLAIN", "1");
-        }
-        let o = c.output().unwrap();
+    let build = |compiler: &str, source: &str, out: &std::path::Path| {
+        let o = Command::new(compiler).args(["build", source, "-o"]).arg(out).output().unwrap();
         assert!(o.status.success(), "{compiler} build {source}: {}", String::from_utf8_lossy(&o.stderr));
         fs::read(out).unwrap()
     };
     let path = |name: &str| exe(name).to_string_lossy().into_owned();
-    build(&rhyst(), "bootstrap/rhyst.rhy", &exe("stage1"), false);
-    let second = build(&path("stage1"), "bootstrap/rhyst.rhy", &exe("stage2"), false);
-    let third = build(&path("stage2"), "bootstrap/rhyst.rhy", &exe("stage3"), false);
+    build(&rhyst(), "bootstrap/rhyst.rhy", &exe("stage1"));
+    let second = build(&path("stage1"), "bootstrap/rhyst.rhy", &exe("stage2"));
+    let third = build(&path("stage2"), "bootstrap/rhyst.rhy", &exe("stage3"));
     assert!(second == third, "the self-hosted compiler doesn't reproduce itself");
-    for file in fs::read_dir("examples").unwrap() {
-        let file = file.unwrap().path().to_string_lossy().replace('\\', "/");
-        let theirs = build(env!("CARGO_BIN_EXE_rhyst"), &file, &exe("rust"), true);
-        let ours = build(&path("stage2"), &file, &exe("self"), false);
+    let examples = fs::read_dir("examples").unwrap();
+    for file in examples.chain(fs::read_dir("bench").unwrap()) {
+        let file = file.unwrap().path();
+        if file.extension().map_or(true, |x| x != "rhy") {
+            continue;
+        }
+        let file = file.to_string_lossy().replace('\\', "/");
+        let theirs = build(env!("CARGO_BIN_EXE_rhyst"), &file, &exe("rust"));
+        let ours = build(&path("stage2"), &file, &exe("self"));
         // The two may carry different builds of the runtime, so only what was compiled is compared.
         let program = |b: &[u8]| {
             let trailer = b.len() - 32;

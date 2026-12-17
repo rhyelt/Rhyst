@@ -1170,10 +1170,11 @@ fn allocate(lo: &Lower) -> (Vec<L>, u32) {
         }
     }
     let mut weight = vec![0u64; nv];
-    let mut adj: Vec<HashSet<V>> = vec![HashSet::new(); nv];
+    // Ordered, so the same program always compiles to the same bytes.
+    let mut adj: Vec<std::collections::BTreeSet<V>> = vec![Default::default(); nv];
     let mut across = vec![false; nv];
     let mut moves: Vec<(V, V, u64)> = vec![];
-    let link = |adj: &mut Vec<HashSet<V>>, a: V, b: V| {
+    let link = |adj: &mut Vec<std::collections::BTreeSet<V>>, a: V, b: V| {
         if a != b {
             adj[a].insert(b);
             adj[b].insert(a);

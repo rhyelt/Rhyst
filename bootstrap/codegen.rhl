@@ -1,10 +1,12 @@
-// Emits x86_64 machine code, byte for byte what src/codegen.rs emits with the optimizer off. //
+// Emits x86_64 machine code, byte for byte what src/codegen.rs emits. //
 // r15 holds the runtime context. Arguments are pushed left to right; rdx points at them. Result in rax. //
 use: text.rhl
 use: list.rhl
 use: bytes.rhl
 use: bits.rhl
 use: parser.rhl
+use: native.rhl
+use: ir.rhl
 
 LIBRARIES= ["standard", "console", "math", "text", "list", "file", "storage", "time", "random", "system", "http", "json", "bytes", "bits", "gui"]
 BUILTIN_TABLE= "len standard 101 1 1;push standard 102 2 2;text standard 103 1 1;number standard 104 1 1;type standard 105 1 1;channel standard 106 0 0;send standard 107 2 2;receive standard 108 1 1;read standard 180 1 1;write standard 181 2 2;abs math 120 1 1;min math 121 2 2;max math 122 2 2;floor math 123 1 1;ceil math 124 1 1;round math 125 1 1;sqrt math 126 1 1;pow math 127 2 2;upper text 140 1 1;lower text 141 1 1;trim text 142 1 1;split text 143 2 2;join text 144 2 2;replace text 145 3 3;contains text 146 2 2;starts text 147 2 2;ends text 148 2 2;slice text 149 3 3;code_of text 150 1 1;char_of text 151 1 1;bytes bytes 310 0 1;add_bytes bytes 311 2 2;add_int bytes 312 3 3;get_int bytes 313 3 3;set_int bytes 314 4 4;slice_bytes bytes 315 3 3;text_of bytes 316 1 1;read_bytes bytes|storage 317 1 1;write_bytes bytes|storage 318 2 2;bit_and bits 320 2 2;bit_or bits 321 2 2;bit_xor bits 322 2 2;bit_not bits 323 1 1;shift_left bits 324 2 2;shift_right bits 325 2 2;sort list 160 1 1;reverse list 161 1 1;range list 162 2 2;pop list 163 1 1;keys list 164 1 1;values list 165 1 1;has list 146 2 2;append file|storage 182 2 2;exists file|storage 183 1 1;remove file 184 1 1;lines file|storage 185 1 1;create_file storage 186 1 1;create_folder storage 187 1 1;delete_file storage 184 1 1;delete_folder storage 188 1 2;list_folder storage 189 1 1;make_executable storage 190 1 1;now time 200 0 0;clock time 201 0 0;sleep time 202 1 1;random random 220 2 2;pick random 221 1 1;args system 240 0 0;env system 241 1 1;exit system 243 1 1;run_command system 244 1 255;self_path system 245 0 0;run_program system 246 1 255;get http 300 1 1;post http 301 2 3;print console 100 0 255;input console 242 0 1;put console 280 0 255;error console 281 0 255;color console 282 2 2;background console 283 2 2;rgb console 284 4 4;background_rgb console 285 4 4;style console 286 2 2;clear console 287 0 0;cursor console 288 2 2;hide_cursor console 289 0 0;show_cursor console 290 0 0;title console 291 1 1;beep console 292 0 0;width console 293 0 0;height console 294 0 0;terminal console 295 0 0;secret console 296 0 1;confirm console 297 1 1;rule console 298 0 1;window gui 400 1 3;window_open gui 401 0 1;frame gui 402 0 0;fill gui 403 1 1;rect gui 404 5 5;circle gui 405 4 4;line gui 406 5 6;triangle gui 407 7 7;pixel gui 408 3 3;label gui 409 1 5;theme gui 429 0 1;button gui 410 1 5;checkbox gui 411 2 4;slider gui 412 3 6;textbox gui 413 1 4;progress gui 430 1 4;switch gui 431 2 4;radio gui 432 3 5;dropdown gui 433 2 5;tabs gui 434 2 5;textarea gui 435 2 5;link gui 436 1 3;paragraph gui 437 1 4;tooltip gui 438 1 1;gradient gui 439 6 7;row gui 440 0 3;column gui 441 0 3;end_layout gui 442 0 0;spacer gui 443 1 1;scroll_area gui 444 4 4;end_scroll gui 445 0 0;animate gui 446 3 3;every gui 447 1 1;delta gui 448 0 0;elapsed gui 449 0 0;alert gui 450 1 1;ask gui 451 1 1;resizable gui 452 0 1;use_window gui 453 1 1;menu gui 454 2 2;pick_file gui 455 0 1;save_file gui 456 0 1;pick_folder gui 457 0 1;copy_text gui 458 1 1;paste_text gui 459 0 0;image gui 414 3 5;mouse_x gui 415 0 0;mouse_y gui 416 0 0;mouse_down gui 417 0 1;clicked gui 418 0 1;key_down gui 419 1 1;key_pressed gui 420 1 1;typed gui 421 0 0;scroll gui 422 0 0;window_width gui 423 0 0;window_height gui 424 0 0;window_title gui 425 1 1;close_window gui 426 0 1;screenshot gui 427 1 1;text_width gui 428 1 2;to_json json 260 1 1;parse_json json 261 1 1"
@@ -34,6 +36,8 @@ FUNCS= {}
 STRUCTS= {}
 ENUM_LIST= []
 MAIN= []
+FLAGGED= {}
+OPTIMIZE= true
 
 define: location, l;
   k= l - 1;
@@ -675,6 +679,15 @@ define: mark, line;
 end:
 
 define: statement, s;
+  fast= loop_region: s;
+  statement_inner: s;
+  if: fast != none;
+    land: fast;
+  end:
+  return: none
+end:
+
+define: statement_inner, s;
   line= s[1];
   mark: line;
   k= s[0];
@@ -1406,6 +1419,34 @@ define: builtin, name, n, line;
   return: b[1]
 end:
 
+// Variable names that carry stc or cst anywhere. //
+define: find_flagged, body;
+  for: s, body;
+    k= s[0];
+    if: k == "assign";
+      if: s[5] == true or s[6] == true;
+        FLAGGED[s[2]]= true;
+      end:
+    elif: k == "if";
+      for: arm, s[2];
+        find_flagged: arm[1];
+      end:
+      find_flagged: s[3];
+    elif: k == "while";
+      find_flagged: s[3];
+    elif: k == "block";
+      find_flagged: s[2];
+    elif: k == "for";
+      find_flagged: s[5];
+    elif: k == "match";
+      for: arm, s[3];
+        find_flagged: arm[2];
+      end:
+    end:
+  end:
+  return: none
+end:
+
 // Compiles the program in FUNC_LIST, STRUCTS, ENUM_LIST and MAIN. Gives [code, number of globals]. //
 define: generate;
   load_builtins: |;
@@ -1433,12 +1474,32 @@ define: generate;
     FUNCS[f[0]]= f;
   end:
   check_spawns: |;
+  if: OPTIMIZE;
+    global INTS= infer: |;
+  end:
+  find_flagged: MAIN;
+  for: f, FUNC_LIST;
+    find_flagged: f[2];
+  end:
   addrs= {};
   function: [], MAIN, false;
   for: f, FUNC_LIST;
     at= here: |;
     addrs[f[0]]= at;
+    unboxed= INTS[f[0]] == true;
+    if: unboxed;
+      int_entry: f;
+    end:
     function: f[1], f[2], true;
+    if: unboxed;
+      at= here: |;
+      addrs["int/" & f[0]]= at;
+      int_function: f;
+      at= here: |;
+      addrs["fast/" & f[0]]= at;
+      int_base_case: f;
+      fast_function: f;
+    end:
   end:
   // Small wrappers so built-ins can be the target of spawn: //
   wrapped= keys: STUBS;

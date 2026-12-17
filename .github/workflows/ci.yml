@@ -10,6 +10,8 @@ jobs:
         run: |
           ./target/release/rhyst build bootstrap/rhyst.rhy -o "$RUNNER_TEMP/stage1"
           "$RUNNER_TEMP/stage1" build bootstrap/rhyst.rhy -o "$RUNNER_TEMP/rhyst-self"
+          "$RUNNER_TEMP/rhyst-self" build bootstrap/rhyst.rhy -o "$RUNNER_TEMP/rhyst-self-again"
+          cmp "$RUNNER_TEMP/rhyst-self" "$RUNNER_TEMP/rhyst-self-again"
           RHYST_BIN="$RUNNER_TEMP/rhyst-self" cargo test --release
       - run: rustup target add x86_64-pc-windows-msvc
       - run: scripts/build-windows.sh

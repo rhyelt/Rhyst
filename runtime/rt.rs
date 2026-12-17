@@ -1454,7 +1454,11 @@ unsafe fn command(c: &mut Ctx, a: &[V]) -> V {
     }
 }
 unsafe fn launch(c: &mut Ctx, a: &[V]) -> V {
-    let args: Vec<String> = a.iter().map(|v| text(*v)).collect();
+    // A list stands for its items, so a program can be run with any number of arguments.
+    let mut args: Vec<String> = Vec::new();
+    for v in a {
+        if kind(*v) == LIST { args.extend(items(*v).iter().map(|x| text(*x))) } else { args.push(text(*v)) }
+    }
     if args.iter().any(|x| x.contains('\0')) { return c.fail("a command can't contain a zero character") }
     match run_process(&args, None, true) {
         Err(e) => c.fail(&e),

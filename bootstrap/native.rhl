@@ -1,0 +1,1162 @@
+// Type inference and unboxed code for integer functions. A port of src/codegen/native.rs. //
+// Unboxed values are kept as n * 2, so the CPU's overflow flag is exactly the 63-bit range check. //
+use: list.rhl
+use: bytes.rhl
+use: bits.rhl
+
+INTS= {}
+NAT_ARGS= [7, 6, 2, 1, 8, 9]
+NAT_VARS= [3, 12, 13, 14]
+NAT_LEAF= [3, 12, 13, 14, 8, 9, 10, 11]
+
+define: copy_map, m;
+  out= {};
+  ks= keys: m;
+  for: k, ks;
+    out[k]= m[k];
+  end:
+  return: out
+end:
+
+define: copy_list, l;
+  out= [];
+  for: x, l;
+    push: out, x;
+  end:
+  return: out
+end:
+
+define: smaller, a, b;
+  if: a < b;
+    return: a;
+  end:
+  return: b
+end:
+
+define: larger, a, b;
+  if: a > b;
+    return: a;
+  end:
+  return: b
+end:
+
+define: byte, x;
+  add_bytes: CODE, x;
+  return: none
+end:
+
+// The eight bytes of n * 2. //
+define: tagged, n;
+  lo= bit_and: n, 2147483647;
+  add_int: CODE, lo * 2, 4;
+  hi= shift_right: n, 31;
+  add_int: CODE, hi, 4;
+  return: none
+end:
+
+// 64-bit unsigned numbers as [high 32 bits, low 32 bits]. //
+define: u_add, a, b;
+  lo= a[1] + b[1];
+  carry= shift_right: lo, 32;
+  lo= bit_and: lo, 4294967295;
+  hi= a[0] + b[0] + carry;
+  hi= bit_and: hi, 4294967295;
+  return: [hi, lo]
+end:
+
+define: u_sub, a, b;
+  lo= a[1] - b[1];
+  borrow= 0;
+  if: lo < 0;
+    lo= lo + 4294967296;
+    borrow= 1;
+  end:
+  hi= a[0] - b[0] - borrow;
+  if: hi < 0;
+    hi= hi + 4294967296;
+  end:
+  return: [hi, lo]
+end:
+
+define: u_below, a, b;
+  if: a[0] == b[0];
+    return: a[1] < b[1];
+  end:
+  return: a[0] < b[0]
+end:
+
+define: u_of, n;
+  lo= bit_and: n, 4294967295;
+  hi= shift_right: n, 32;
+  return: [hi, lo]
+end:
+
+define: u_divide, a, b;
+  q= [0, 0];
+  r= [0, 0];
+  i= 63;
+  while: i >= 0;
+    word= a[1];
+    k= i;
+    if: i >= 32;
+      word= a[0];
+      k= i - 32;
+    end:
+    bit= shift_right: word, k;
+    bit= bit_and: bit, 1;
+    r= u_add: r, r;
+    r[1]= r[1] + bit;
+    q= u_add: q, q;
+    less= u_below: r, b;
+    if: not less;
+      r= u_sub: r, b;
+      q[1]= q[1] + 1;
+    end:
+    i= i - 1;
+  end:
+  return: [q, r]
+end:
+
+// Multiplier and shift for signed 64-bit division by the constant 2 * half. //
+define: magic, half;
+  ad= u_of: half;
+  ad= u_add: ad, ad;
+  two63= [2147483648, 0];
+  one= [0, 1];
+  first= u_divide: two63, ad;
+  anc= u_sub: two63, one;
+  anc= u_sub: anc, first[1];
+  second= u_divide: two63, anc;
+  p= 63;
+  q1= second[0];
+  r1= second[1];
+  q2= first[0];
+  r2= first[1];
+  while: true;
+    p= p + 1;
+    q1= u_add: q1, q1;
+    r1= u_add: r1, r1;
+    less= u_below: r1, anc;
+    if: not less;
+      q1= u_add: q1, one;
+      r1= u_sub: r1, anc;
+    end:
+    q2= u_add: q2, q2;
+    r2= u_add: r2, r2;
+    less= u_below: r2, ad;
+    if: not less;
+      q2= u_add: q2, one;
+      r2= u_sub: r2, ad;
+    end:
+    delta= u_sub: ad, r2;
+    again= u_below: q1, delta;
+    if: not again;
+      again= q1[0] == delta[0] and q1[1] == delta[1] and r1[0] == 0 and r1[1] == 0;
+    end:
+    if: not again;
+      m= u_add: q2, one;
+      return: [m, p - 64];
+    end:
+  end:
+  return: none
+end:
+
+// Whether an expression is a literal whose tagged form fits a 32-bit immediate. //
+define: is_small, e;
+  if: e[0] == "int";
+    return: e[1] < 1073741824;
+  end:
+  return: false
+end:
+
+// Names of the functions that can be compiled unboxed. //
+define: infer;
+  ok= {};
+  for: f, FUNC_LIST;
+    ok[f[0]]= true;
+  end:
+  while: true;
+    next= {};
+    for: f, FUNC_LIST;
+      if: ok[f[0]] == true;
+        good= qualifies: f, ok;
+        if: good;
+          next[f[0]]= true;
+        end:
+      end:
+    end:
+    a= keys: ok;
+    a= len: a;
+    b= keys: next;
+    b= len: b;
+    if: a == b;
+      return: ok;
+    end:
+    ok= next;
+  end:
+  return: none
+end:
+
+define: qualifies, f, ok;
+  params= f[1];
+  n= len: params;
+  set= {};
+  for: p, params;
+    set[p]= true;
+  end:
+  distinct= keys: set;
+  distinct= len: distinct;
+  name= f[0];
+  if: n > 6 or distinct != n or name == "try" or name == "fail" or name == "spawn";
+    return: false;
+  end:
+  r= check_block: f[2], [set], ok;
+  return: r == "leaves"
+end:
+
+// Gives "no" (not int code), "falls" or "leaves". box[0] holds the locals that are definitely assigned. //
+define: check_block, body, box, ok;
+  falls= true;
+  for: s, body;
+    r= check_stmt: s, box, ok;
+    if: r == "no";
+      return: "no";
+    end:
+    if: r == "leaves";
+      falls= false;
+    end:
+  end:
+  if: falls;
+    return: "falls";
+  end:
+  return: "leaves"
+end:
+
+define: intersect, a, b;
+  out= {};
+  ks= keys: a;
+  for: k, ks;
+    if: b[k] == true;
+      out[k]= true;
+    end:
+  end:
+  return: out
+end:
+
+define: check_stmt, s, box, ok;
+  k= s[0];
+  set= box[0];
+  if: k == "assign";
+    if: s[3] or s[5] != none or s[6] != none;
+      return: "no";
+    end:
+    good= check_int: s[4], set, ok;
+    if: not good;
+      return: "no";
+    end:
+    set[s[2]]= true;
+    return: "falls";
+  elif: k == "expr";
+    if: s[2][0] != "call";
+      return: "no";
+    end:
+    good= check_int: s[2], set, ok;
+    if: good;
+      return: "falls";
+    end:
+    return: "no";
+  elif: k == "return";
+    if: s[2] == none;
+      return: "no";
+    end:
+    good= check_int: s[2], set, ok;
+    if: good;
+      return: "leaves";
+    end:
+    return: "no";
+  elif: k == "break" or k == "continue";
+    return: "leaves";
+  elif: k == "block";
+    r= check_block: s[2], box, ok;
+    return: r;
+  elif: k == "if";
+    after= none;
+    for: arm, s[2];
+      good= check_cond: arm[0], set, ok;
+      if: not good;
+        return: "no";
+      end:
+      inner= copy_map: set;
+      ib= [inner];
+      r= check_block: arm[1], ib, ok;
+      if: r == "no";
+        return: "no";
+      end:
+      if: r == "falls";
+        if: after == none;
+          after= ib[0];
+        else;
+          after= intersect: after, ib[0];
+        end:
+      end:
+    end:
+    inner= copy_map: set;
+    ib= [inner];
+    r= check_block: s[3], ib, ok;
+    if: r == "no";
+      return: "no";
+    end:
+    if: r == "falls";
+      if: after == none;
+        after= ib[0];
+      else;
+        after= intersect: after, ib[0];
+      end:
+    end:
+    if: after == none;
+      return: "leaves";
+    end:
+    box[0]= after;
+    return: "falls";
+  elif: k == "while";
+    good= check_cond: s[2], set, ok;
+    if: not good;
+      return: "no";
+    end:
+    inner= copy_map: set;
+    r= check_block: s[3], [inner], ok;
+    if: r == "no";
+      return: "no";
+    end:
+    return: "falls";
+  elif: k == "for";
+    if: s[4] == none;
+      return: "no";
+    end:
+    good= check_int: s[3], set, ok;
+    if: good;
+      good= check_int: s[4], set, ok;
+    end:
+    if: not good;
+      return: "no";
+    end:
+    inner= copy_map: set;
+    inner[s[2]]= true;
+    r= check_block: s[5], [inner], ok;
+    if: r == "no";
+      return: "no";
+    end:
+    return: "falls";
+  end:
+  return: "no"
+end:
+
+define: check_int, e, set, ok;
+  k= e[0];
+  if: k == "int";
+    return: true;
+  elif: k == "var";
+    return: set[e[1]] == true;
+  elif: k == "neg";
+    r= check_int: e[1], set, ok;
+    return: r;
+  elif: k == "bin";
+    op= e[1];
+    if: op == "+" or op == "-" or op == "*" or op == "%";
+      r= check_int: e[2], set, ok;
+      if: r;
+        r= check_int: e[3], set, ok;
+      end:
+      return: r;
+    end:
+  elif: k == "call";
+    if: ok[e[1]] == true;
+      f= FUNCS[e[1]];
+      want= len: f[1];
+      got= len: e[2];
+      if: want != got;
+        return: false;
+      end:
+      for: a, e[2];
+        r= check_int: a, set, ok;
+        if: not r;
+          return: false;
+        end:
+      end:
+      return: true;
+    end:
+  end:
+  return: false
+end:
+
+define: is_compare, op;
+  return: op == "==" or op == "!=" or op == "<" or op == "<=" or op == ">" or op == ">="
+end:
+
+define: condition_code, op;
+  if: op == "==";
+    return: "84";
+  elif: op == "!=";
+    return: "85";
+  elif: op == "<";
+    return: "8c";
+  elif: op == "<=";
+    return: "8e";
+  elif: op == ">";
+    return: "8f";
+  end:
+  return: "8d"
+end:
+
+define: opposite, cc;
+  t= {};
+  t["84"]= "85";
+  t["85"]= "84";
+  t["8c"]= "8d";
+  t["8d"]= "8c";
+  t["8e"]= "8f";
+  t["8f"]= "8e";
+  return: t[cc]
+end:
+
+define: check_cond, e, set, ok;
+  k= e[0];
+  if: k == "bool";
+    return: true;
+  elif: k == "not";
+    r= check_cond: e[1], set, ok;
+    return: r;
+  elif: k == "bin";
+    op= e[1];
+    if: op == "and" or op == "or";
+      r= check_cond: e[2], set, ok;
+      if: r;
+        r= check_cond: e[3], set, ok;
+      end:
+      return: r;
+    end:
+    cmp= is_compare: op;
+    if: cmp;
+      r= check_int: e[2], set, ok;
+      if: r;
+        r= check_int: e[3], set, ok;
+      end:
+      return: r;
+    end:
+  end:
+  r= check_int: e, set, ok;
+  return: r
+end:
+
+define: rex, reg, rm;
+  a= shift_right: reg, 3;
+  b= shift_right: rm, 3;
+  return: 72 + a * 4 + b
+end:
+
+define: low3, r;
+  x= bit_and: r, 7;
+  return: x
+end:
+
+define: nat_mov, dst, src;
+  x= rex: src, dst;
+  byte: x;
+  byte: 137;
+  a= low3: src;
+  b= low3: dst;
+  byte: 192 + a * 8 + b;
+  return: none
+end:
+
+define: nat_mem, op, reg, base, disp;
+  x= rex: reg, base;
+  byte: x;
+  byte: op;
+  a= low3: reg;
+  b= low3: base;
+  byte: 128 + a * 8 + b;
+  d32: disp;
+  return: none
+end:
+
+// A location is ["r", register] or ["s", offset from rbp]. //
+define: nat_get, dst, l;
+  if: l[0] == "r";
+    nat_mov: dst, l[1];
+  else;
+    nat_mem: 139, dst, 5, l[1];
+  end:
+  return: none
+end:
+
+define: nat_put, l;
+  if: l[0] == "r";
+    nat_mov: l[1], 0;
+  else;
+    nat_mem: 137, 0, 5, l[1];
+  end:
+  return: none
+end:
+
+define: push_reg, r;
+  if: r > 7;
+    byte: 65;
+  end:
+  x= low3: r;
+  byte: 80 + x;
+  return: none
+end:
+
+define: pop_reg, r;
+  if: r > 7;
+    byte: 65;
+  end:
+  x= low3: r;
+  byte: 88 + x;
+  return: none
+end:
+
+define: new_slot, F;
+  i= F["nvars"];
+  F["nvars"]= i + 1;
+  F["max"]= larger: F["max"], i + 1;
+  regs= F["regs"];
+  n= len: regs;
+  if: i < n;
+    return: ["r", regs[i]];
+  end:
+  k= 5 + i - n;
+  return: ["s", 0 - 8 * k]
+end:
+
+// Emits the guarded entry point for f. The generic body must follow immediately. //
+define: int_entry, f;
+  n= len: f[1];
+  generic= [];
+  i= 0;
+  while: i < n;
+    h: "f682";
+    d32: 8 * i;
+    h: "01";
+    at= jcc: "84";
+    push: generic, at;
+    i= i + 1;
+  end:
+  h: "555341544155415641ff7720" & "52488d05";
+  bail= here: |;
+  d32: 0;
+  h: "5049896720";
+  int_call: f, "fast";
+  h: "48ffc04883c410418f4720415e415d415c5b5dc3";
+  land: bail;
+  h: "5a418f4720415e415d415c5b5d";
+  int_call: f, "int";
+  h: "48ffc0c3";
+  for: at, generic;
+    land: at;
+  end:
+  return: none
+end:
+
+define: int_call, f, version;
+  n= len: f[1];
+  nat_mov: 10, 2;
+  i= 0;
+  while: i < n;
+    r= NAT_ARGS[i];
+    last= n - 1 - i;
+    nat_mem: 139, r, 10, 8 * last;
+    hi= shift_right: r, 3;
+    byte: 72 + hi;
+    byte: 255;
+    lo= low3: r;
+    byte: 200 + lo;
+    i= i + 1;
+  end:
+  h: "e8";
+  at= here: |;
+  push: CALLS, [at, version & "/" & f[0]];
+  d32: 0;
+  return: none
+end:
+
+define: int_function, f;
+  n= len: f[1];
+  if: n <= 4;
+    code= here: |;
+    calls= len: CALLS;
+    fixes= len: DFIX;
+    called= int_body: f, NAT_LEAF;
+    if: not called;
+      return: none;
+    end:
+    global CODE= slice_bytes: CODE, 0, code;
+    while: true;
+      now= len: CALLS;
+      if: now <= calls;
+        break;
+      end:
+      pop: CALLS;
+    end:
+    while: true;
+      now= len: DFIX;
+      if: now <= fixes;
+        break;
+      end:
+      pop: DFIX;
+    end:
+  end:
+  int_body: f, NAT_VARS;
+  return: none
+end:
+
+define: count_fors, body;
+  n= 0;
+  for: s, body;
+    k= s[0];
+    if: k == "for";
+      inner= count_fors: s[5];
+      n= n + 1 + inner;
+    elif: k == "while";
+      inner= count_fors: s[3];
+      n= n + inner;
+    elif: k == "block";
+      inner= count_fors: s[2];
+      n= n + inner;
+    elif: k == "if";
+      for: arm, s[2];
+        inner= count_fors: arm[1];
+        n= n + inner;
+      end:
+      inner= count_fors: s[3];
+      n= n + inner;
+    end:
+  end:
+  return: n
+end:
+
+define: int_body, f, regs;
+  F= {};
+  F["vars"]= {};
+  F["nvars"]= 0;
+  F["loops"]= [];
+  F["traps"]= [];
+  F["line"]= f[3];
+  F["max"]= 0;
+  F["inlined"]= [];
+  F["budget"]= 1500;
+  F["regs"]= regs;
+  F["called"]= false;
+  int_base_case: f;
+  names= copy_list: f[1];
+  globs= [];
+  collect: f[2], names, globs;
+  vars= F["vars"];
+  for: n, names;
+    if: vars[n] == none;
+      vars[n]= new_slot: F;
+    end:
+  end:
+  fors= count_fors: f[2];
+  all= [];
+  walk: f[2], all;
+  saved= smaller:; F["nvars"] + 2 * fors, 4 |;
+  for: e, all;
+    if: e[0] == "call";
+      saved= 4;
+    end:
+  end:
+  h: "554889e5";
+  i= 0;
+  while: i < saved;
+    push_reg: NAT_VARS[i];
+    i= i + 1;
+  end:
+  h: "4881ec";
+  frame= here: |;
+  d32: 0;
+  h: "493b6718";
+  at= jcc: "86";
+  first= f[3];
+  body= f[2];
+  count= len: body;
+  if: count > 0;
+    first= body[0][1];
+  end:
+  push: F["traps"], [at, first, 28];
+  i= 0;
+  for: p, f[1];
+    nat_mov: 0, NAT_ARGS[i];
+    nat_put: vars[p];
+    i= i + 1;
+  end:
+  int_block: body, F, saved;
+  h: "0f0b";
+  nregs= len: regs;
+  spilled= larger: F["max"] - nregs, 0;
+  set_int: CODE, frame, 8 * spilled, 4;
+  for: t, F["traps"];
+    land: t[0];
+    mark: t[1];
+    rt: t[2], 0;
+  end:
+  return: F["called"]
+end:
+
+// A test at the top of a function that returns before any frame is set up. //
+define: simple_reg, f, e;
+  if: e[0] == "var";
+    i= 0;
+    for: p, f[1];
+      if: p == e[1];
+        return: NAT_ARGS[i];
+      end:
+      i= i + 1;
+    end:
+  end:
+  return: none
+end:
+
+define: is_simple, f, e;
+  r= simple_reg: f, e;
+  if: r != none;
+    return: true;
+  end:
+  r= is_small: e;
+  return: r
+end:
+
+define: base_load, f, e;
+  src= simple_reg: f, e;
+  if: src != none;
+    nat_mov: 0, src;
+  else;
+    h: "48c7c0";
+    d32: e[1] * 2;
+  end:
+  return: none
+end:
+
+define: int_base_case, f;
+  body= f[2];
+  count= len: body;
+  if: count == 0;
+    return: none;
+  end:
+  s= body[0];
+  if: s[0] != "if";
+    return: none;
+  end:
+  arms= s[2];
+  na= len: arms;
+  no= len: s[3];
+  if: na != 1 or no != 0;
+    return: none;
+  end:
+  c= arms[0][0];
+  inside= arms[0][1];
+  ni= len: inside;
+  if: c[0] != "bin" or ni != 1;
+    return: none;
+  end:
+  if: inside[0][0] != "return";
+    return: none;
+  end:
+  value= inside[0][2];
+  if: value == none;
+    return: none;
+  end:
+  cmp= is_compare: c[1];
+  if: not cmp;
+    return: none;
+  end:
+  l= c[2];
+  r= c[3];
+  a= is_simple: f, l;
+  b= is_simple: f, r;
+  v= is_simple: f, value;
+  if: not a or not b or not v;
+    return: none;
+  end:
+  base_load: f, l;
+  src= simple_reg: f, r;
+  if: src != none;
+    nat_mov: 10, src;
+  else;
+    h: "49c7c2";
+    d32: r[1] * 2;
+  end:
+  h: "4c39d0";
+  cc= condition_code: c[1];
+  cc= opposite: cc;
+  over= jcc: cc;
+  base_load: f, value;
+  h: "c3";
+  land: over;
+  return: none
+end:
+
+define: int_inline, f, given, F, saved;
+  for: a, given;
+    int_expr: a, F, saved;
+    push_rax: |;
+  end:
+  outer= F["vars"];
+  vars= {};
+  F["vars"]= vars;
+  nvars= F["nvars"];
+  line= F["line"];
+  loops= F["loops"];
+  F["loops"]= [];
+  names= copy_list: f[1];
+  globs= [];
+  collect: f[2], names, globs;
+  for: n, names;
+    if: vars[n] == none;
+      vars[n]= new_slot: F;
+    end:
+  end:
+  i= len: f[1];
+  while: i > 0;
+    i= i - 1;
+    pop_reg: 0;
+    nat_put: vars[f[1][i]];
+  end:
+  push: F["inlined"], [];
+  int_block: f[2], F, saved;
+  outs= pop: F["inlined"];
+  for: at, outs;
+    land: at;
+  end:
+  F["vars"]= outer;
+  F["nvars"]= nvars;
+  F["line"]= line;
+  F["loops"]= loops;
+  return: none
+end:
+
+define: loop_top;
+  while: true;
+    at= here: |;
+    if: at % 32 == 0;
+      return: at;
+    end:
+    byte: 144;
+  end:
+  return: 0
+end:
+
+define: land_at, at, target;
+  set_int: CODE, at, target - at - 4, 4;
+  return: none
+end:
+
+define: int_block, body, F, saved;
+  for: s, body;
+    F["line"]= s[1];
+    k= s[0];
+    if: k == "assign";
+      int_expr: s[4], F, saved;
+      nat_put: F["vars"][s[2]];
+    elif: k == "expr";
+      int_expr: s[2], F, saved;
+    elif: k == "return";
+      int_expr: s[2], F, saved;
+      depth= len: F["inlined"];
+      if: depth > 0;
+        at= jmp: |;
+        push: F["inlined"][depth - 1], at;
+      else;
+        h: "488d65";
+        back_by= 0;
+        if: saved > 0;
+          back_by= 256 - 8 * saved;
+        end:
+        byte: back_by;
+        i= saved;
+        while: i > 0;
+          i= i - 1;
+          pop_reg: NAT_VARS[i];
+        end:
+        h: "5dc3";
+      end:
+    elif: k == "break" or k == "continue";
+      at= jmp: |;
+      depth= len: F["loops"];
+      l= F["loops"][depth - 1];
+      if: k == "break";
+        push: l[0], at;
+      else;
+        push: l[1], at;
+      end:
+    elif: k == "block";
+      int_block: s[2], F, saved;
+    elif: k == "if";
+      done= [];
+      for: arm, s[2];
+        F["line"]= s[1];
+        no= [];
+        int_cond: arm[0], false, no, F, saved;
+        int_block: arm[1], F, saved;
+        at= jmp: |;
+        push: done, at;
+        for: at, no;
+          land: at;
+        end:
+      end:
+      int_block: s[3], F, saved;
+      for: at, done;
+        land: at;
+      end:
+    elif: k == "while";
+      enter= jmp: |;
+      top= loop_top: |;
+      push: F["loops"], [[], []];
+      int_block: s[3], F, saved;
+      l= pop: F["loops"];
+      for: at, l[1];
+        land: at;
+      end:
+      land: enter;
+      F["line"]= s[1];
+      again= [];
+      int_cond: s[2], true, again, F, saved;
+      for: at, again;
+        land_at: at, top;
+      end:
+      for: at, l[0];
+        land: at;
+      end:
+    elif: k == "for";
+      a= new_slot: F;
+      z= new_slot: F;
+      int_expr: s[3], F, saved;
+      nat_put: a;
+      int_expr: s[4], F, saved;
+      nat_put: z;
+      enter= jmp: |;
+      top= loop_top: |;
+      nat_get: 0, a;
+      nat_put: F["vars"][s[2]];
+      push: F["loops"], [[], []];
+      int_block: s[5], F, saved;
+      l= pop: F["loops"];
+      for: at, l[1];
+        land: at;
+      end:
+      nat_get: 0, a;
+      h: "4883c002";
+      last= jcc: "80";
+      nat_put: a;
+      land: enter;
+      nat_get: 1, z;
+      nat_get: 0, a;
+      h: "4839c8";
+      again= jcc: "8e";
+      land_at: again, top;
+      for: at, l[0];
+        land: at;
+      end:
+      land: last;
+    end:
+  end:
+  return: none
+end:
+
+// Leaves the left operand in rax and the right one in rcx. //
+define: int_operands, l, r, F, saved;
+  if: r[0] == "int";
+    int_expr: l, F, saved;
+    h: "48b9";
+    tagged: r[1];
+  elif: r[0] == "var";
+    int_expr: l, F, saved;
+    nat_get: 1, F["vars"][r[1]];
+  elif: l[0] == "var";
+    int_expr: r, F, saved;
+    nat_mov: 1, 0;
+    nat_get: 0, F["vars"][l[1]];
+  else;
+    int_expr: l, F, saved;
+    push_rax: |;
+    int_expr: r, F, saved;
+    nat_mov: 1, 0;
+    pop_reg: 0;
+  end:
+  return: none
+end:
+
+define: overflow_check, F;
+  at= jcc: "80";
+  push: F["traps"], [at, F["line"], 35];
+  return: none
+end:
+
+define: emit_magic_value, m;
+  add_int: CODE, m[1], 4;
+  add_int: CODE, m[0], 4;
+  return: none
+end:
+
+define: int_expr, e, F, saved;
+  k= e[0];
+  if: k == "int";
+    h: "48b8";
+    tagged: e[1];
+  elif: k == "var";
+    nat_get: 0, F["vars"][e[1]];
+  elif: k == "neg";
+    int_expr: e[1], F, saved;
+    h: "48f7d8";
+    overflow_check: F;
+  elif: k == "bin";
+    op= e[1];
+    l= e[2];
+    r= e[3];
+    imm32= is_small: r;
+    if: imm32;
+      imm32= op == "+" or op == "-";
+    end:
+    by_constant= op == "%" and r[0] == "int";
+    if: by_constant;
+      by_constant= r[1] >= 2 and r[1] < 2305843009213693952;
+    end:
+    if: imm32;
+      int_expr: l, F, saved;
+      if: op == "+";
+        h: "4805";
+      else;
+        h: "482d";
+      end:
+      d32: r[1] * 2;
+      overflow_check: F;
+    elif: by_constant;
+      mg= magic: r[1];
+      int_expr: l, F, saved;
+      nat_mov: 1, 0;
+      h: "48b8";
+      emit_magic_value: mg[0];
+      h: "48f7e9";
+      if: mg[0][0] >= 2147483648;
+        h: "4801ca";
+      end:
+      if: mg[1] > 0;
+        h: "48c1fa";
+        byte: mg[1];
+      end:
+      h: "4889c848c1e83f4801c2";
+      h: "48b8";
+      tagged: r[1];
+      h: "480fafd04889c84829d0";
+    else;
+      int_operands: l, r, F, saved;
+      if: op == "+";
+        h: "4801c8";
+        overflow_check: F;
+      elif: op == "-";
+        h: "4829c8";
+        overflow_check: F;
+      elif: op == "*";
+        h: "48d1f9480fafc1";
+        overflow_check: F;
+      else;
+        h: "4885c9";
+        at= jcc: "84";
+        push: F["traps"], [at, F["line"], 36];
+        h: "4889c24809ca48c1ea20";
+        wide= jcc: "85";
+        h: "31d2f7f189d0";
+        done= jmp: |;
+        land: wide;
+        h: "489948f7f94889d0";
+        land: done;
+      end:
+    end:
+  elif: k == "call";
+    f= FUNCS[e[1]];
+    all= [];
+    walk: f[2], all;
+    cost= len: f[2];
+    nodes= len: all;
+    cost= cost + nodes;
+    depth= len: F["inlined"];
+    if: depth < 3 and cost <= F["budget"];
+      F["budget"]= F["budget"] - cost;
+      int_inline: f, e[2], F, saved;
+      return: none;
+    end:
+    F["called"]= true;
+    for: a, e[2];
+      int_expr: a, F, saved;
+      push_rax: |;
+    end:
+    i= len: e[2];
+    while: i > 0;
+      i= i - 1;
+      pop_reg: NAT_ARGS[i];
+    end:
+    h: "e8";
+    at= here: |;
+    push: CALLS, [at, "int/" & e[1]];
+    d32: 0;
+  end:
+  return: none
+end:
+
+// Emits jumps (added to out) taken when the truth of e equals when; otherwise falls through. //
+define: int_cond, e, when, out, F, saved;
+  k= e[0];
+  op= "";
+  if: k == "bin";
+    op= e[1];
+  end:
+  cmp= is_compare: op;
+  if: k == "bool";
+    if: e[1] == when;
+      at= jmp: |;
+      push: out, at;
+    end:
+  elif: k == "not";
+    int_cond:; e[1], not when, out, F, saved |;
+  elif: op == "and" or op == "or";
+    is_or= op == "or";
+    if: is_or == when;
+      int_cond: e[2], when, out, F, saved;
+      int_cond: e[3], when, out, F, saved;
+    else;
+      skip= [];
+      int_cond:; e[2], not when, skip, F, saved |;
+      int_cond: e[3], when, out, F, saved;
+      for: at, skip;
+        land: at;
+      end:
+    end:
+  elif: cmp;
+    imm32= is_small: e[3];
+    if: imm32;
+      int_expr: e[2], F, saved;
+      h: "483d";
+      d32: e[3][1] * 2;
+    else;
+      int_operands: e[2], e[3], F, saved;
+      h: "4839c8";
+    end:
+    cc= condition_code: op;
+    if: not when;
+      cc= opposite: cc;
+    end:
+    at= jcc: cc;
+    push: out, at;
+  else;
+    int_expr: e, F, saved;
+    h: "4885c0";
+    cc= "84";
+    if: when;
+      cc= "85";
+    end:
+    at= jcc: cc;
+    push: out, at;
+  end:
+  return: none
+end:

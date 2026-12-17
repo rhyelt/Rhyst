@@ -1,0 +1,3173 @@
+// Optimizing backend for integer code: AST to IR to register allocation to x86_64. //
+// A port of src/codegen/ir.rs, which explains the design. The output is byte for byte the same. //
+use: list.rhl
+use: bytes.rhl
+use: bits.rhl
+
+// Operands: ["v", value], ["i", n] for the int n (held tagged as n * 2), ["one"] for "never assigned". //
+// Instructions: ["mov", d, a] ["bin", op, d, a, b] ["subsafe", d, a, k] ["remc", d, a, c] ["modstep", r, step, c] //
+// ["call", d, name, args] ["rt", d, op, chunk, args] ["loadbuf", d, buf, k] ["storebuf", buf, v, k] //
+// Block ends: ["open"] ["jmp", to] ["br", cc, a, b, yes, no] ["div", a, b, yes, no] ["step", v, to, exit] ["ret", a] ["bail"] //
+
+define: op_v, x;
+  return: ["v", x]
+end:
+
+define: op_i, n;
+  return: ["i", n]
+end:
+
+define: def_index, i;
+  k= i[0];
+  if: k == "storebuf";
+    return: 0;
+  elif: k == "bin";
+    return: 2;
+  end:
+  return: 1
+end:
+
+define: def_of, i;
+  k= def_index: i;
+  if: k == 0;
+    return: none;
+  end:
+  return: i[k]
+end:
+
+define: uses_of, i;
+  out= [];
+  k= i[0];
+  ops= [];
+  if: k == "mov" or k == "remc" or k == "subsafe";
+    push: ops, i[2];
+  elif: k == "bin";
+    push: ops, i[3];
+    push: ops, i[4];
+  elif: k == "modstep";
+    return: [i[1], i[2]];
+  elif: k == "call";
+    ops= i[3];
+  elif: k == "rt";
+    ops= i[4];
+  elif: k == "loadbuf";
+    return: [i[2]];
+  elif: k == "storebuf";
+    return: [i[1], i[2]];
+  end:
+  for: o, ops;
+    if: o[0] == "v";
+      push: out, o[1];
+    end:
+  end:
+  return: out
+end:
+
+// Replaces the values an instruction reads, in the order uses_of lists them. //
+define: rename_uses, i, to;
+  k= i[0];
+  at= 0;
+  if: k == "mov" or k == "remc" or k == "subsafe";
+    if: i[2][0] == "v";
+      i[2]= op_v: to[0];
+    end:
+  elif: k == "bin";
+    for: j, 3 to 4;
+      if: i[j][0] == "v";
+        i[j]= op_v: to[at];
+        at= at + 1;
+      end:
+    end:
+  elif: k == "modstep" or k == "storebuf";
+    i[1]= to[0];
+    i[2]= to[1];
+  elif: k == "loadbuf";
+    i[2]= to[0];
+  else;
+    list_at= 3;
+    if: k == "rt";
+      list_at= 4;
+    end:
+    fresh= [];
+    for: o, i[list_at];
+      if: o[0] == "v";
+        renamed= op_v: to[at];
+        push: fresh, renamed;
+        at= at + 1;
+      else;
+        push: fresh, o;
+      end:
+    end:
+    i[list_at]= fresh;
+  end:
+  return: none
+end:
+
+define: term_uses, t;
+  out= [];
+  k= t[0];
+  ops= [];
+  if: k == "br";
+    push: ops, t[2];
+    push: ops, t[3];
+  elif: k == "div";
+    push: ops, t[1];
+    push: ops, t[2];
+  elif: k == "step";
+    return: [t[1]];
+  elif: k == "ret";
+    push: ops, t[1];
+  end:
+  for: o, ops;
+    if: o[0] == "v";
+      push: out, o[1];
+    end:
+  end:
+  return: out
+end:
+
+define: rename_term, t, to;
+  k= t[0];
+  at= 0;
+  from= 0;
+  upto= 0 - 1;
+  if: k == "br";
+    from= 2;
+    upto= 3;
+  elif: k == "div";
+    from= 1;
+    upto= 2;
+  elif: k == "ret";
+    from= 1;
+    upto= 1;
+  elif: k == "step";
+    t[1]= to[0];
+  end:
+  j= from;
+  while: j <= upto;
+    if: t[j][0] == "v";
+      t[j]= op_v: to[at];
+      at= at + 1;
+    end:
+    j= j + 1;
+  end:
+  return: none
+end:
+
+define: succ, t;
+  k= t[0];
+  if: k == "jmp";
+    return: [t[1]];
+  elif: k == "br";
+    return: [t[4], t[5]];
+  elif: k == "div";
+    return: [t[3], t[4]];
+  elif: k == "step";
+    return: [t[2], t[3]];
+  end:
+  return: []
+end:
+
+// The state of one function being lowered. A block is [instructions, end, known lower bounds]. //
+define: new_lower, fname;
+  lo= {};
+  lo["blocks"]= [];
+  lo["layout"]= [];
+  lo["cur"]= 0;
+  lo["nv"]= 0;
+  fr= {};
+  fr["vars"]= {};
+  fr["loops"]= [];
+  fr["known"]= [];
+  fr["ret"]= none;
+  lo["fr"]= fr;
+  lo["depth"]= 0;
+  lo["budget"]= 2500;
+  lo["acc"]= none;
+  lo["fuel"]= 0;
+  lo["params"]= [];
+  lo["lb"]= {};
+  lo["fname"]= fname;
+  lo["chunks"]= [];
+  lo["summing"]= none;
+  return: lo
+end:
+
+define: new_value, lo;
+  n= lo["nv"];
+  lo["nv"]= n + 1;
+  return: n
+end:
+
+define: new_block, lo;
+  push: lo["blocks"], [[], ["open"], none];
+  n= len: lo["blocks"];
+  return: n - 1
+end:
+
+define: place, lo, b;
+  push: lo["layout"], b;
+  lo["cur"]= b;
+  facts= lo["blocks"][b][2];
+  if: facts == none;
+    lo["lb"]= {};
+  else;
+    lo["lb"]= copy_map: facts;
+  end:
+  return: none
+end:
+
+define: edge, lo, to, facts;
+  blk= lo["blocks"][to];
+  have= blk[2];
+  if: have == none;
+    blk[2]= facts;
+    return: none;
+  end:
+  kept= {};
+  ks= keys: have;
+  for: k, ks;
+    if: facts[k] != none and have[k] != none;
+      kept[k]= smaller: have[k], facts[k];
+    end:
+  end:
+  blk[2]= kept;
+  return: none
+end:
+
+define: raise_bound, m, key, to;
+  if: m[key] == none;
+    m[key]= to;
+  else;
+    m[key]= larger: m[key], to;
+  end:
+  return: none
+end:
+
+define: finish, lo, t;
+  blk= lo["blocks"][lo["cur"]];
+  if: blk[1][0] != "open";
+    return: none;
+  end:
+  refine= t[0] == "br";
+  if: refine;
+    refine= t[2][0] == "v" and t[3][0] != "v";
+  end:
+  if: refine;
+    key= "" & t[2][1];
+    c= 0;
+    if: t[3][0] == "i";
+      c= t[3][1];
+    end:
+    above= c;
+    if: c < 4611686018427387903;
+      above= c + 1;
+    end:
+    y= copy_map: lo["lb"];
+    n= copy_map: lo["lb"];
+    cc= t[1];
+    if: cc == "8c";
+      raise_bound: n, key, c;
+    elif: cc == "8e";
+      raise_bound: n, key, above;
+    elif: cc == "8f";
+      raise_bound: y, key, above;
+    elif: cc == "8d";
+      raise_bound: y, key, c;
+    end:
+    edge: lo, t[4], y;
+    edge: lo, t[5], n;
+  else;
+    nexts= succ: t;
+    for: to, nexts;
+      facts= copy_map: lo["lb"];
+      edge: lo, to, facts;
+    end:
+  end:
+  blk[1]= t;
+  return: none
+end:
+
+define: go, lo, to;
+  finish: lo, ["jmp", to];
+  return: none
+end:
+
+define: emit, lo, i;
+  lb= lo["lb"];
+  bound= none;
+  k= i[0];
+  if: k == "mov";
+    a= i[2];
+    if: a[0] == "v";
+      bound= lb["" & a[1]];
+    elif: a[0] == "i";
+      bound= a[1];
+    else;
+      bound= 0;
+    end:
+  elif: k == "bin";
+    if: i[1] == "sub" and i[4][0] == "i";
+      sub= i[4][1];
+      if: sub > 0;
+        a= i[3];
+        low= none;
+        if: a[0] == "v";
+          low= lb["" & a[1]];
+        elif: a[0] == "i";
+          low= a[1];
+        else;
+          low= 0;
+        end:
+        if: low != none;
+          floor= 0 - 4611686018427387903 - 1;
+          if: low >= floor + sub;
+            bound= low - sub;
+            i= ["subsafe", i[2], a, sub];
+          end:
+        end:
+      end:
+    end:
+  end:
+  d= def_of: i;
+  if: d != none;
+    lb["" & d]= bound;
+  end:
+  push: lo["blocks"][lo["cur"]][0], i;
+  return: none
+end:
+
+// d = x. If x was just computed into a temporary created after fresh, computes it into d. //
+define: into, lo, d, x, fresh;
+  code= lo["blocks"][lo["cur"]][0];
+  n= len: code;
+  if: x[0] == "v" and n > 0;
+    last= code[n - 1];
+    k= last[0];
+    if: k == "bin" or k == "subsafe" or k == "remc" or k == "call";
+      t= x[1];
+      at= def_index: last;
+      if: t >= fresh and last[at] == t;
+        last[at]= d;
+        lb= lo["lb"];
+        lb["" & d]= lb["" & t];
+        lb["" & t]= none;
+        return: none;
+      end:
+    end:
+  end:
+  emit: lo, ["mov", d, x];
+  return: none
+end:
+
+// For a recurrence like fibonacci, gives a body in which each distinct self-call is computed once. //
+define: unfold_scan, e, f, n, calls;
+  k= e[0];
+  if: k == "int";
+    return: true;
+  elif: k == "var";
+    return: e[1] == n;
+  elif: k == "bin";
+    op= e[1];
+    if: op == "+" or op == "-" or op == "*";
+      good= unfold_scan: e[2], f, n, calls;
+      if: good;
+        good= unfold_scan: e[3], f, n, calls;
+      end:
+      return: good;
+    end:
+  elif: k == "call";
+    if: e[1] == f and calls != none;
+      given= e[2];
+      count= len: given;
+      if: count == 1;
+        a= given[0];
+        if: a[0] == "bin";
+          if: a[1] == "-" and a[2][0] == "var" and a[3][0] == "int";
+            step= a[3][1];
+            if: a[2][1] == n and step >= 1 and step < 1024;
+              push: calls, step;
+              return: true;
+            end:
+          end:
+        end:
+      end:
+    end:
+  end:
+  return: false
+end:
+
+// rec with n replaced by n - shift, and self-calls replaced by the variable holding their result. //
+define: unfold_build, e, n, at, shift, near, rec;
+  k= e[0];
+  if: k == "int";
+    return: e;
+  elif: k == "var";
+    if: shift == 0;
+      return: ["var", n, at];
+    end:
+    return: ["bin", "-", ["var", n, at], ["int", shift]];
+  elif: k == "bin";
+    l= unfold_build: e[2], n, at, shift, near, rec;
+    r= unfold_build: e[3], n, at, shift, near, rec;
+    return: ["bin", e[1], l, r];
+  end:
+  step= e[2][0][3][1];
+  if: near == step;
+    inner= unfold_build: rec, n, at, step, none, rec;
+    return: inner;
+  end:
+  total= step + shift;
+  return: ["var", "#" & total, at]
+end:
+
+define: unfold, f;
+  params= f[1];
+  np= len: params;
+  body= f[2];
+  nb= len: body;
+  if: np != 1 or nb != 2;
+    return: none;
+  end:
+  n= params[0];
+  first_s= body[0];
+  second_s= body[1];
+  if: first_s[0] != "if" or second_s[0] != "return";
+    return: none;
+  end:
+  rec= second_s[2];
+  if: rec == none;
+    return: none;
+  end:
+  line= first_s[1];
+  arms= first_s[2];
+  na= len: arms;
+  no= len: first_s[3];
+  if: na != 1 or no != 0;
+    return: none;
+  end:
+  cond= arms[0][0];
+  inside= arms[0][1];
+  ni= len: inside;
+  if: cond[0] != "bin" or ni != 1;
+    return: none;
+  end:
+  cmp= cond[1];
+  if: cmp != "<" and cmp != "<=";
+    return: none;
+  end:
+  if: cond[2][0] != "var" or cond[3][0] != "int" or inside[0][0] != "return";
+    return: none;
+  end:
+  base= inside[0][2];
+  if: base == none;
+    return: none;
+  end:
+  x= cond[2][1];
+  at= cond[2][2];
+  c= cond[3][1];
+  if: x != n or c >= 4294967296;
+    return: none;
+  end:
+  // The first n for which the base case does not apply. //
+  first= c;
+  if: cmp == "<=";
+    first= c + 1;
+  end:
+  calls= [];
+  good= unfold_scan: base, f[0], n, none;
+  if: good;
+    good= unfold_scan: rec, f[0], n, calls;
+  end:
+  count= len: calls;
+  if: not good or count < 2;
+    return: none;
+  end:
+  near= calls[0];
+  for: q, calls;
+    near= smaller: near, q;
+  end:
+  distinct= [];
+  seen= {};
+  total= 0;
+  for: q, calls;
+    inner= [q];
+    if: q == near;
+      inner= [];
+      for: j, calls;
+        push: inner, j + q;
+      end:
+    end:
+    for: w, inner;
+      total= total + 1;
+      if: seen["" & w] == none;
+        seen["" & w]= true;
+        push: distinct, w;
+      end:
+    end:
+  end:
+  nd= len: distinct;
+  if: nd == total or nd > 4;
+    return: none;
+  end:
+  fast= [];
+  for: q, distinct;
+    call_e= ["call", f[0], [["bin", "-", ["var", n, at], ["int", q]]], at];
+    push: fast, ["assign", line, "#" & q, false, call_e, none, none];
+  end:
+  whole= unfold_build: rec, n, at, 0, near, rec;
+  push: fast, ["return", line, whole];
+  big= ["bin", ">=", ["var", n, at], ["int", first + near]];
+  out= [["if", line, [[big, fast]], []]];
+  // The original body, for n near the base case. //
+  low= ["bin", cmp, ["var", n, at], ["int", c]];
+  push: out, ["if", line, [[low, [["return", line, base]]]], []];
+  push: out, ["return", line, rec];
+  return: out
+end:
+
+define: lower_expr, lo, e;
+  k= e[0];
+  if: k == "int";
+    return: ["i", e[1]];
+  elif: k == "var";
+    return: ["v", lo["fr"]["vars"][e[1]]];
+  elif: k == "neg";
+    x= lower_expr: lo, e[1];
+    d= new_value: lo;
+    emit: lo, ["bin", "sub", d, ["i", 0], x];
+    return: ["v", d];
+  elif: k == "bin";
+    op= e[1];
+    l= e[2];
+    r= e[3];
+    if: op == "%" and r[0] == "int";
+      c= r[1];
+      if: l[0] == "bin";
+        if: l[1] == "*" and l[2][0] == "var" and l[3][0] == "var";
+          x= l[2][1];
+          y= l[3][1];
+          for: kn, lo["fr"]["known"];
+            same= kn[1] == x and kn[2] == y;
+            swapped= kn[1] == y and kn[2] == x;
+            matches= same or swapped;
+            if: kn[0] == c and matches;
+              return: ["v", kn[3]];
+            end:
+          end:
+        end:
+      end:
+      if: c >= 2 and c < 2305843009213693952;
+        a= lower_expr: lo, l;
+        d= new_value: lo;
+        emit: lo, ["remc", d, a, c];
+        return: ["v", d];
+      end:
+    end:
+    a= lower_expr: lo, l;
+    b= lower_expr: lo, r;
+    d= new_value: lo;
+    name= "rem";
+    if: op == "+";
+      name= "add";
+    elif: op == "-";
+      name= "sub";
+    elif: op == "*";
+      name= "mul";
+    end:
+    emit: lo, ["bin", name, d, a, b];
+    return: ["v", d];
+  end:
+  callee= FUNCS[e[1]];
+  fresh= lo["nv"];
+  given= [];
+  for: x, e[2];
+    o= lower_expr: lo, x;
+    push: given, o;
+  end:
+  d= new_value: lo;
+  all= [];
+  walk: callee[2], all;
+  cost= len: callee[2];
+  nodes= len: all;
+  cost= cost + nodes;
+  inline_it= lo["depth"] < 5 and cost <= lo["budget"];
+  if: inline_it;
+    // An unfolded recurrence is worth far more as a call than inlined. //
+    u= unfold: callee;
+    inline_it= u == none;
+  end:
+  if: inline_it;
+    lo["budget"]= lo["budget"] - cost;
+    lower_inline: lo, callee, given, d, fresh;
+  else;
+    emit: lo, ["call", d, e[1], given];
+  end:
+  return: ["v", d]
+end:
+
+define: lower_inline, lo, f, given, d, fresh;
+  join_to= new_block: lo;
+  vars= {};
+  names= copy_list: f[1];
+  globs= [];
+  collect: f[2], names, globs;
+  for: n, names;
+    if: vars[n] == none;
+      vars[n]= new_value: lo;
+    end:
+  end:
+  i= 0;
+  for: a, given;
+    into: lo, vars[f[1][i]], a, fresh;
+    i= i + 1;
+  end:
+  inner= {};
+  inner["vars"]= vars;
+  inner["loops"]= [];
+  inner["known"]= [];
+  inner["ret"]= [d, join_to];
+  outer= lo["fr"];
+  lo["fr"]= inner;
+  lo["depth"]= lo["depth"] + 1;
+  lower_body: lo, f[2];
+  go: lo, join_to;
+  lo["depth"]= lo["depth"] - 1;
+  lo["fr"]= outer;
+  place: lo, join_to;
+  return: none
+end:
+
+define: lower_cond, lo, e, yes, no;
+  k= e[0];
+  op= "";
+  if: k == "bin";
+    op= e[1];
+  end:
+  cmp= is_compare: op;
+  if: k == "bool";
+    if: e[1];
+      go: lo, yes;
+    else;
+      go: lo, no;
+    end:
+  elif: k == "not";
+    lower_cond: lo, e[1], no, yes;
+  elif: op == "and" or op == "or";
+    mid= new_block: lo;
+    if: op == "and";
+      lower_cond: lo, e[2], mid, no;
+    else;
+      lower_cond: lo, e[2], yes, mid;
+    end:
+    place: lo, mid;
+    lower_cond: lo, e[3], yes, no;
+  elif: cmp;
+    l= e[2];
+    r= e[3];
+    divides= op == "==" or op == "!=";
+    if: divides;
+      divides= l[0] == "bin" and r[0] == "int";
+    end:
+    if: divides;
+      divides= l[1] == "%" and r[1] == 0;
+    end:
+    if: divides;
+      divides= l[3][0] != "int";
+    end:
+    if: divides;
+      a= lower_expr: lo, l[2];
+      b= lower_expr: lo, l[3];
+      if: op == "==";
+        finish: lo, ["div", a, b, yes, no];
+      else;
+        finish: lo, ["div", a, b, no, yes];
+      end:
+      return: none;
+    end:
+    a= lower_expr: lo, l;
+    b= lower_expr: lo, r;
+    cc= condition_code: op;
+    finish: lo, ["br", cc, a, b, yes, no];
+  else;
+    a= lower_expr: lo, e;
+    finish: lo, ["br", "85", a, ["i", 0], yes, no];
+  end:
+  return: none
+end:
+
+define: lower_body, lo, body;
+  for: s, body;
+    if: lo["blocks"][lo["cur"]][1][0] != "open";
+      // Code after return, break or continue still needs somewhere to go. //
+      dead= new_block: lo;
+      place: lo, dead;
+    end:
+    lower_stmt: lo, s;
+  end:
+  return: none
+end:
+
+define: give_back, lo, value, fresh;
+  ret= lo["fr"]["ret"];
+  acc= lo["acc"];
+  if: ret != none;
+    into: lo, ret[0], value, fresh;
+    go: lo, ret[1];
+  elif: acc != none;
+    d= new_value: lo;
+    emit: lo, ["bin", "add", d, value, ["v", acc[0]]];
+    finish: lo, ["ret", ["v", d]];
+  else;
+    finish: lo, ["ret", value];
+  end:
+  return: none
+end:
+
+define: is_self_call, lo, e;
+  if: e[0] == "call";
+    return: e[1] == lo["fname"];
+  end:
+  return: false
+end:
+
+define: lower_stmt, lo, s;
+  k= s[0];
+  fr= lo["fr"];
+  if: k == "assign";
+    name= s[2];
+    value= s[4];
+    summed= lo["summing"] == name and value[0] == "bin";
+    if: summed;
+      summed= value[1] == "+";
+    end:
+    if: summed;
+      x= lower_expr: lo, value[3];
+      fine= new_block: lo;
+      negative= new_block: lo;
+      finish: lo, ["br", "8d", x, ["i", 0], fine, negative];
+      place: lo, negative;
+      finish: lo, ["bail"];
+      place: lo, fine;
+      d= fr["vars"][name];
+      emit: lo, ["bin", "add", d, ["v", d], x];
+    else;
+      fresh= lo["nv"];
+      x= lower_expr: lo, value;
+      into: lo, fr["vars"][name], x, fresh;
+    end:
+  elif: k == "expr";
+    lower_expr: lo, s[2];
+  elif: k == "return";
+    e= s[2];
+    acc= lo["acc"];
+    if: fr["ret"] == none and acc != none;
+      // Returning rest + a self-call becomes: add rest to the accumulator, then loop. //
+      tail= none;
+      rest= none;
+      direct= is_self_call: lo, e;
+      if: e[0] == "bin";
+        if: e[1] == "+";
+          right= is_self_call: lo, e[3];
+          if: right;
+            tail= e[3];
+            rest= e[2];
+          end:
+        end:
+      end:
+      if: direct;
+        tail= e;
+      end:
+      if: tail != none;
+        if: rest != none;
+          x= lower_expr: lo, rest;
+          emit: lo, ["bin", "add", acc[0], ["v", acc[0]], x];
+        end:
+        vals= [];
+        for: a, tail[2];
+          x= lower_expr: lo, a;
+          t= new_value: lo;
+          emit: lo, ["mov", t, x];
+          push: vals, t;
+        end:
+        i= 0;
+        for: t, vals;
+          emit: lo, ["mov", lo["params"][i], ["v", t]];
+          i= i + 1;
+        end:
+        fuel= lo["fuel"];
+        dry= new_block: lo;
+        emit: lo, ["bin", "sub", fuel, ["v", fuel], ["i", 1]];
+        finish: lo, ["br", "84", ["v", fuel], ["i", 0], dry, acc[1]];
+        place: lo, dry;
+        finish: lo, ["bail"];
+        return: none;
+      end:
+    end:
+    fresh= lo["nv"];
+    x= lower_expr: lo, e;
+    give_back: lo, x, fresh;
+  elif: k == "break" or k == "continue";
+    n= len: fr["loops"];
+    l= fr["loops"][n - 1];
+    if: k == "break";
+      go: lo, l[0];
+    else;
+      go: lo, l[1];
+    end:
+  elif: k == "block";
+    lower_body: lo, s[2];
+  elif: k == "if";
+    join_to= new_block: lo;
+    for: arm, s[2];
+      yes= new_block: lo;
+      no= new_block: lo;
+      lower_cond: lo, arm[0], yes, no;
+      place: lo, yes;
+      lower_body: lo, arm[1];
+      go: lo, join_to;
+      place: lo, no;
+    end:
+    lower_body: lo, s[3];
+    go: lo, join_to;
+    place: lo, join_to;
+  elif: k == "while";
+    top= new_block: lo;
+    test= new_block: lo;
+    out= new_block: lo;
+    go: lo, test;
+    place: lo, top;
+    push: fr["loops"], [out, test];
+    lower_body: lo, s[3];
+    go: lo, test;
+    pop: fr["loops"];
+    place: lo, test;
+    lower_cond: lo, s[2], top, out;
+    place: lo, out;
+  elif: k == "for";
+    for_loop: lo, s[2], s[3], s[4], s[5];
+  end:
+  return: none
+end:
+
+define: copy_known, known;
+  out= [];
+  for: x, known;
+    c= copy_list: x;
+    push: out, c;
+  end:
+  return: out
+end:
+
+define: check_positive, lo, value, slow;
+  next= new_block: lo;
+  finish: lo, ["br", "8d", value, ["i", 0], next, slow];
+  place: lo, next;
+  return: none
+end:
+
+define: for_loop, lo, lvar, from, upto, b;
+  fr= lo["fr"];
+  a= new_value: lo;
+  z= new_value: lo;
+  x= lower_expr: lo, from;
+  emit: lo, ["mov", a, x];
+  x= lower_expr: lo, upto;
+  emit: lo, ["mov", z, x];
+  out= new_block: lo;
+  outline: lo, lvar, a, z, b;
+  vectorise: lo, lvar, a, z, b;
+
+  // Modulo induction: k * var % c can be carried from one pass to the next with an add and a compare. //
+  changed= [];
+  globs= [];
+  collect: b, changed, globs;
+  assigned= {};
+  for: n, changed;
+    assigned[n]= true;
+  end:
+  all= [];
+  walk: b, all;
+  size= len: all;
+  found= [];
+  seen= {};
+  for: e, all;
+    if: e[0] == "bin";
+      l= e[2];
+      r= e[3];
+      if: e[1] == "%" and l[0] == "bin" and r[0] == "int";
+        if: l[1] == "*" and l[2][0] == "var" and l[3][0] == "var";
+          p= l[2][1];
+          q= l[3][1];
+          k= none;
+          if: p == lvar;
+            k= q;
+          elif: q == lvar;
+            k= p;
+          end:
+          c= r[1];
+          if: k != none;
+            if: c >= 2 and c < 2147483648 and k != lvar;
+              key= "" & c & " " & k;
+              if: seen[key] == none;
+                seen[key]= true;
+                push: found, [c, k];
+              end:
+            end:
+          end:
+        end:
+      end:
+    end:
+  end:
+  usable= [];
+  for: item, found;
+    if: assigned[item[1]] == none and fr["vars"][item[1]] != none;
+      push: usable, item;
+    end:
+  end:
+  found= usable;
+  nf= len: found;
+  if: assigned[lvar] == true or size > 120 or nf > 3;
+    found= [];
+    nf= 0;
+  end:
+  if: nf > 0;
+    slow= new_block: lo;
+    // Only valid while everything is non-negative and k * upto fits. //
+    check_positive: lo, ["v", a], slow;
+    check_positive: lo, ["v", z], slow;
+    for: item, found;
+      check_positive: lo, ["v", fr["vars"][item[1]]], slow;
+    end:
+    outer= copy_known: fr["known"];
+    steps= [];
+    for: item, found;
+      kv= ["v", fr["vars"][item[1]]];
+      top= new_value: lo;
+      first= new_value: lo;
+      r= new_value: lo;
+      step= new_value: lo;
+      emit: lo, ["bin", "mul", top, kv, ["v", z]];
+      emit: lo, ["bin", "mul", first, kv, ["v", a]];
+      emit: lo, ["remc", r, ["v", first], item[0]];
+      emit: lo, ["remc", step, kv, item[0]];
+      push: fr["known"], [item[0], item[1], lvar, r];
+      push: steps, [r, step, item[0]];
+    end:
+    counted: lo, lvar, a, z, b, out, steps;
+    fr["known"]= outer;
+    place: lo, slow;
+  end:
+  counted: lo, lvar, a, z, b, out, [];
+  place: lo, out;
+  return: none
+end:
+
+// Continues at a new block with target set to the result of a runtime operation and the loop //
+// counter moved to the last pass, or unchanged if the operation declined. //
+define: offload, lo, op, chunk, given, target, a, z;
+  r= new_value: lo;
+  emit: lo, ["rt", r, op, chunk, given];
+  took= new_block: lo;
+  join_to= new_block: lo;
+  finish: lo, ["br", "85", ["v", r], ["one"], took, join_to];
+  place: lo, took;
+  emit: lo, ["mov", target, ["v", r]];
+  emit: lo, ["mov", a, ["v", z]];
+  go: lo, join_to;
+  place: lo, join_to;
+  return: none
+end:
+
+define: vectorise, lo, lvar, a, z, b;
+  n= len: b;
+  if: n != 1;
+    return: none;
+  end:
+  s= b[0];
+  if: s[0] != "assign";
+    return: none;
+  end:
+  value= s[4];
+  if: value[0] != "bin";
+    return: none;
+  end:
+  l= value[2];
+  r= value[3];
+  if: value[1] != "+" or l[0] != "var" or r[0] != "bin";
+    return: none;
+  end:
+  if: r[1] != "%" or r[2][0] != "bin" or r[3][0] != "int";
+    return: none;
+  end:
+  prod= r[2];
+  c= r[3][1];
+  if: prod[1] != "*" or prod[2][0] != "var" or prod[3][0] != "var";
+    return: none;
+  end:
+  x= prod[2][1];
+  y= prod[3][1];
+  k= none;
+  if: x == lvar;
+    k= y;
+  elif: y == lvar;
+    k= x;
+  else;
+    return: none;
+  end:
+  total= l[1];
+  if: total != s[2] or k == lvar or k == total or total == lvar or c < 2 or c >= 2147483648;
+    return: none;
+  end:
+  vars= lo["fr"]["vars"];
+  kv= vars[k];
+  sv= vars[total];
+  offload: lo, 62, none, [["v", a], ["v", z], ["v", kv], ["v", sv], ["i", c]], sv, a, z;
+  return: none
+end:
+
+// Collects the targets of every x= x + term, and gives false if the body can return. //
+define: sums, body, out;
+  for: s, body;
+    k= s[0];
+    good= true;
+    if: k == "assign";
+      value= s[4];
+      if: value[0] == "bin";
+        if: value[1] == "+" and value[2][0] == "var";
+          if: value[2][1] == s[2];
+            inside= [];
+            walk_expr: value[3], inside;
+            reads_itself= false;
+            for: e, inside;
+              if: e[0] == "var";
+                if: e[1] == s[2];
+                  reads_itself= true;
+                end:
+              end:
+            end:
+            if: not reads_itself;
+              push: out, s[2];
+            end:
+          end:
+        end:
+      end:
+    elif: k == "if";
+      for: arm, s[2];
+        if: good;
+          good= sums: arm[1], out;
+        end:
+      end:
+      if: good;
+        good= sums: s[3], out;
+      end:
+    elif: k == "block";
+      good= sums: s[2], out;
+    elif: k == "while";
+      good= sums: s[3], out;
+    elif: k == "for";
+      good= sums: s[5], out;
+    elif: k == "return";
+      good= false;
+    end:
+    if: not good;
+      return: false;
+    end:
+  end:
+  return: true
+end:
+
+define: breaks_out, body;
+  for: s, body;
+    k= s[0];
+    found= false;
+    if: k == "break";
+      found= true;
+    elif: k == "if";
+      for: arm, s[2];
+        if: not found;
+          found= breaks_out: arm[1];
+        end:
+      end:
+      if: not found;
+        found= breaks_out: s[3];
+      end:
+    elif: k == "block";
+      found= breaks_out: s[2];
+    end:
+    if: found;
+      return: true;
+    end:
+  end:
+  return: false
+end:
+
+// Counters of inner loops that always run at least once. //
+define: counters, body, out;
+  for: s, body;
+    k= s[0];
+    if: k == "for";
+      if: s[4] != none;
+        if: s[3][0] == "int" and s[4][0] == "int";
+          if: s[3][1] <= s[4][1];
+            out[s[2]]= true;
+            counters: s[5], out;
+          end:
+        end:
+      end:
+    elif: k == "block";
+      counters: s[2], out;
+    end:
+  end:
+  return: none
+end:
+
+// An outermost loop whose only effect is adding non-negative terms to one variable //
+// can have its passes run in any order, on any core. //
+define: outline, lo, lvar, a, z, b;
+  nested= len: lo["fr"]["loops"];
+  if: lo["depth"] > 0 or nested > 0 or lo["summing"] != none or lo["acc"] != none;
+    return: none;
+  end:
+  found= [];
+  good= sums: b, found;
+  if: not good;
+    return: none;
+  end:
+  leaves= breaks_out: b;
+  if: leaves;
+    return: none;
+  end:
+  R= new_region: |;
+  set= {};
+  set[lvar]= true;
+  box= [set];
+  good= scan_block: R, b, box, 1;
+  if: not good;
+    return: none;
+  end:
+  set= box[0];
+  inner_loops= {};
+  counters: b, inner_loops;
+  carried= [];
+  names= keys: R["assigned"];
+  for: v, names;
+    input= R["inputs"][v] == true;
+    carries= input or set[v] == none;
+    if: carries;
+      keep= input or inner_loops[v] == none;
+      if: keep;
+        push: carried, v;
+      end:
+    end:
+  end:
+  nc= len: carried;
+  if: nc != 1;
+    return: none;
+  end:
+  acc= carried[0];
+  if: acc == lvar;
+    return: none;
+  end:
+  if: R["assigned"][lvar] == true;
+    for: s, b;
+      if: s[0] == "assign";
+        if: s[2] == lvar;
+          return: none;
+        end:
+      end:
+    end:
+  end:
+  // Every mention of the sum must be one of its own updates. //
+  updates= 0;
+  for: n, found;
+    if: n == acc;
+      updates= updates + 1;
+    end:
+  end:
+  assigns= [];
+  globs= [];
+  collect: b, assigns, globs;
+  writes= 0;
+  for: n, assigns;
+    if: n == acc;
+      writes= writes + 1;
+    end:
+  end:
+  all= [];
+  walk: b, all;
+  reads= 0;
+  for: e, all;
+    if: e[0] == "var";
+      if: e[1] == acc;
+        reads= reads + 1;
+      end:
+    end:
+  end:
+  if: updates == 0 or reads != updates or writes != updates;
+    return: none;
+  end:
+  inputs= [];
+  where= {};
+  for: v, R["vars"];
+    if: R["inputs"][v] == true and v != acc and v != lvar;
+      where[v]= len: inputs;
+      push: inputs, v;
+    end:
+  end:
+  sub= new_lower: lo["fname"];
+  sub["summing"]= acc;
+  buf= new_value: sub;
+  sub["params"]= [buf];
+  entry= new_block: sub;
+  place: sub, entry;
+  every= copy_list: R["vars"];
+  has_var= false;
+  for: v, every;
+    if: v == lvar;
+      has_var= true;
+    end:
+  end:
+  if: not has_var;
+    push: every, lvar;
+  end:
+  vars= sub["fr"]["vars"];
+  for: name, every;
+    v= new_value: sub;
+    vars[name]= v;
+    if: where[name] != none;
+      emit: sub, ["loadbuf", v, buf, 3 + where[name]];
+    elif: name == acc;
+      emit: sub, ["mov", v, ["i", 0]];
+    else;
+      emit: sub, ["mov", v, ["one"]];
+    end:
+  end:
+  first= new_value: sub;
+  last= new_value: sub;
+  emit: sub, ["loadbuf", first, buf, 0];
+  emit: sub, ["loadbuf", last, buf, 1];
+  out= new_block: sub;
+  vectorise: sub, lvar, first, last, b;
+  counted: sub, lvar, first, last, b, out, [];
+  place: sub, out;
+  emit: sub, ["storebuf", buf, vars[acc], 2];
+  finish: sub, ["ret", ["i", 0]];
+  outer= lo["fr"]["vars"];
+  sv= outer[acc];
+  given= [["v", a], ["v", z], ["v", sv]];
+  for: n, inputs;
+    push: given, ["v", outer[n]];
+  end:
+  id= len: lo["chunks"];
+  push: lo["chunks"], sub;
+  offload: lo, 61, id, given, sv, a, z;
+  return: none
+end:
+
+define: counted, lo, lvar, a, z, b, out, steps;
+  fr= lo["fr"];
+  all= [];
+  walk: b, all;
+  size= len: b;
+  nodes= len: all;
+  size= size + nodes;
+  simple= true;
+  for: e, all;
+    if: e[0] == "call";
+      simple= false;
+    end:
+  end:
+  for: s, b;
+    if: s[0] == "for" or s[0] == "while";
+      simple= false;
+    end:
+  end:
+  if: simple and size <= 40;
+    // Small loops first run four passes per bounds check; the plain loop finishes up. //
+    lim= new_value: lo;
+    emit: lo, ["bin", "sub", lim, ["v", z], ["i", 3]];
+    lanes= [];
+    for: st, steps;
+      idx= 0;
+      at= 0;
+      for: kn, fr["known"];
+        if: kn[3] == st[0];
+          idx= at;
+          break;
+        end:
+        at= at + 1;
+      end:
+      lane= [st[0], st[0], st[0], st[0]];
+      for: j, 1 to 3;
+        lane[j]= new_value: lo;
+        emit: lo, ["mov", lane[j], ["v", lane[j - 1]]];
+        emit: lo, ["modstep", lane[j], st[1], st[2]];
+      end:
+      four= new_value: lo;
+      emit: lo, ["mov", four, ["v", st[1]]];
+      for: j, 1 to 3;
+        emit: lo, ["modstep", four, st[1], st[2]];
+      end:
+      push: lanes, [idx, lane, four, st[2]];
+    end:
+    top= new_block: lo;
+    test= new_block: lo;
+    rest= new_block: lo;
+    go: lo, test;
+    place: lo, top;
+    for: j, 0 to 3;
+      next= test;
+      if: j != 3;
+        next= new_block: lo;
+      end:
+      for: ln, lanes;
+        fr["known"][ln[0]][3]= ln[1][j];
+      end:
+      advance= [];
+      if: j == 3;
+        for: ln, lanes;
+          for: r, ln[1];
+            push: advance, [r, ln[2], ln[3]];
+          end:
+        end:
+      end:
+      iteration: lo, lvar, a, b, out, advance, next;
+      if: j < 3;
+        place: lo, next;
+      end:
+    end:
+    place: lo, test;
+    finish: lo, ["br", "8e", ["v", a], ["v", lim], top, rest];
+    place: lo, rest;
+    for: ln, lanes;
+      fr["known"][ln[0]][3]= ln[1][0];
+    end:
+  end:
+  top= new_block: lo;
+  test= new_block: lo;
+  go: lo, test;
+  place: lo, top;
+  iteration: lo, lvar, a, b, out, steps, test;
+  place: lo, test;
+  finish: lo, ["br", "8e", ["v", a], ["v", z], top, out];
+  return: none
+end:
+
+// One pass through a for-loop body and its increment, continuing at next. //
+define: iteration, lo, lvar, a, b, out, steps, next;
+  fr= lo["fr"];
+  latch= new_block: lo;
+  emit: lo, ["mov", fr["vars"][lvar], ["v", a]];
+  push: fr["loops"], [out, latch];
+  lower_body: lo, b;
+  go: lo, latch;
+  pop: fr["loops"];
+  place: lo, latch;
+  for: st, steps;
+    emit: lo, ["modstep", st[0], st[1], st[2]];
+  end:
+  finish: lo, ["step", a, next, out];
+  return: none
+end:
+
+// Bit sets as lists of 32-bit words. //
+define: new_bits, words;
+  out= [];
+  i= 0;
+  while: i < words;
+    push: out, 0;
+    i= i + 1;
+  end:
+  return: out
+end:
+
+define: set_bit, s, v;
+  w= shift_right: v, 5;
+  k= bit_and: v, 31;
+  m= shift_left: 1, k;
+  s[w]= bit_or: s[w], m;
+  return: none
+end:
+
+define: unset_bit, s, v;
+  w= shift_right: v, 5;
+  k= bit_and: v, 31;
+  m= shift_left: 1, k;
+  m= bit_xor: m, 4294967295;
+  s[w]= bit_and: s[w], m;
+  return: none
+end:
+
+define: test_bit, s, v;
+  w= shift_right: v, 5;
+  k= bit_and: v, 31;
+  x= shift_right: s[w], k;
+  x= bit_and: x, 1;
+  return: x == 1
+end:
+
+define: members, s;
+  out= [];
+  base= 0;
+  for: w, s;
+    x= w;
+    k= base;
+    while: x != 0;
+      low= bit_and: x, 255;
+      if: low == 0;
+        x= shift_right: x, 8;
+        k= k + 8;
+      else;
+        low= bit_and: x, 1;
+        if: low == 1;
+          push: out, k;
+        end:
+        x= shift_right: x, 1;
+        k= k + 1;
+      end:
+    end:
+    base= base + 32;
+  end:
+  return: out
+end:
+
+define: root, p, x;
+  while: p[x] != x;
+    p[x]= p[p[x]];
+    x= p[x];
+  end:
+  return: x
+end:
+
+define: see, group, now, ds, v, at_use;
+  rep= none;
+  for: d, ds;
+    on= test_bit: now, d;
+    if: on;
+      if: rep == none;
+        rep= d;
+      else;
+        x= root: group, rep;
+        y= root: group, d;
+        group[x]= y;
+      end:
+    end:
+  end:
+  if: rep == none;
+    rep= v;
+  end:
+  push: at_use, rep;
+  return: none
+end:
+
+define: name_of, group, names, counter, d;
+  r= root: group, d;
+  key= "" & r;
+  if: names[key] == none;
+    names[key]= counter[0];
+    counter[0]= counter[0] + 1;
+  end:
+  return: names[key]
+end:
+
+// Gives every independent live range of a variable its own name. //
+define: split_ranges, lo;
+  nv= lo["nv"];
+  blocks= lo["blocks"];
+  layout= lo["layout"];
+  nb= len: blocks;
+  var_of= [];
+  i= 0;
+  while: i < nv;
+    push: var_of, i;
+    i= i + 1;
+  end:
+  first_def= new_bits: nb;
+  for: b, layout;
+    first_def[b]= len: var_of;
+    for: ins, blocks[b][0];
+      d= def_of: ins;
+      if: d != none;
+        push: var_of, d;
+      end:
+    end:
+    t= blocks[b][1];
+    if: t[0] == "step";
+      push: var_of, t[1];
+    end:
+  end:
+  nd= len: var_of;
+  wide= shift_right: nd + 63, 6;
+  defs_of= [];
+  i= 0;
+  while: i < nv;
+    push: defs_of, [];
+    i= i + 1;
+  end:
+  d= 0;
+  for: v, var_of;
+    push: defs_of[v], d;
+    d= d + 1;
+  end:
+  if: wide * nb > 4000000;
+    return: none;
+  end:
+  words= shift_right: nd + 31, 5;
+  reach= [];
+  i= 0;
+  while: i < nb;
+    x= new_bits: words;
+    push: reach, x;
+    i= i + 1;
+  end:
+  entry= layout[0];
+  i= 0;
+  while: i < nv;
+    set_bit: reach[entry], i;
+    i= i + 1;
+  end:
+  work= copy_list: layout;
+  work= reverse: work;
+  queued= new_bits: nb;
+  for: b, work;
+    queued[b]= 1;
+  end:
+  while: true;
+    left= len: work;
+    if: left == 0;
+      break;
+    end:
+    b= pop: work;
+    queued[b]= 0;
+    out= copy_list: reach[b];
+    id= first_def[b];
+    for: ins, blocks[b][0];
+      v= def_of: ins;
+      if: v != none;
+        for: q, defs_of[v];
+          unset_bit: out, q;
+        end:
+        set_bit: out, id;
+        id= id + 1;
+      end:
+    end:
+    t= blocks[b][1];
+    if: t[0] == "step";
+      for: q, defs_of[t[1]];
+        unset_bit: out, q;
+      end:
+      set_bit: out, id;
+    end:
+    nexts= succ: t;
+    for: s, nexts;
+      have= reach[s];
+      changed= false;
+      j= 0;
+      while: j < words;
+        merged= bit_or: have[j], out[j];
+        if: merged != have[j];
+          changed= true;
+          have[j]= merged;
+        end:
+        j= j + 1;
+      end:
+      if: changed and queued[s] == 0;
+        queued[s]= 1;
+        push: work, s;
+      end:
+    end:
+  end:
+  // Every definition that reaches a use belongs to the same range as that use. //
+  group= [];
+  i= 0;
+  while: i < nd;
+    push: group, i;
+    i= i + 1;
+  end:
+  at_use= [];
+  for: b, layout;
+    now= copy_list: reach[b];
+    id= first_def[b];
+    for: ins, blocks[b][0];
+      vs= uses_of: ins;
+      start= len: at_use;
+      for: v, vs;
+        see: group, now, defs_of[v], v, at_use;
+      end:
+      v= def_of: ins;
+      if: v != none;
+        if: ins[0] == "modstep";
+          x= root: group, at_use[start];
+          y= root: group, id;
+          group[x]= y;
+        end:
+        for: q, defs_of[v];
+          unset_bit: now, q;
+        end:
+        set_bit: now, id;
+        id= id + 1;
+      end:
+    end:
+    t= blocks[b][1];
+    vs= term_uses: t;
+    start= len: at_use;
+    for: v, vs;
+      see: group, now, defs_of[v], v, at_use;
+    end:
+    if: t[0] == "step";
+      x= root: group, at_use[start];
+      y= root: group, id;
+      group[x]= y;
+    end:
+  end:
+  names= {};
+  counter= [0];
+  params= [];
+  for: p, lo["params"];
+    n= name_of: group, names, counter, p;
+    push: params, n;
+  end:
+  u= 0;
+  for: b, layout;
+    id= first_def[b];
+    for: ins, blocks[b][0];
+      vs= uses_of: ins;
+      to= [];
+      for: v, vs;
+        n= name_of: group, names, counter, at_use[u];
+        push: to, n;
+        u= u + 1;
+      end:
+      rename_uses: ins, to;
+      at= def_index: ins;
+      if: at != 0;
+        ins[at]= name_of: group, names, counter, id;
+        id= id + 1;
+      end:
+    end:
+    t= blocks[b][1];
+    vs= term_uses: t;
+    to= [];
+    for: v, vs;
+      n= name_of: group, names, counter, at_use[u];
+      push: to, n;
+      u= u + 1;
+    end:
+    rename_term: t, to;
+  end:
+  lo["params"]= params;
+  lo["nv"]= counter[0];
+  return: none
+end:
+
+define: link, adj, deg, a, b;
+  if: a != b;
+    on= test_bit: adj[a], b;
+    if: not on;
+      set_bit: adj[a], b;
+      set_bit: adj[b], a;
+      deg[a]= deg[a] + 1;
+      deg[b]= deg[b] + 1;
+    end:
+  end:
+  return: none
+end:
+
+define: live_out, lo, b, live_in, words;
+  out= new_bits: words;
+  nexts= succ: lo["blocks"][b][1];
+  for: s, nexts;
+    from= live_in[s];
+    j= 0;
+    while: j < words;
+      out[j]= bit_or: out[j], from[j];
+      j= j + 1;
+    end:
+  end:
+  return: out
+end:
+
+define: k_of, across;
+  if: across;
+    return: 5;
+  end:
+  return: 11
+end:
+
+define: same_bits, a, b;
+  j= 0;
+  for: x, a;
+    if: x != b[j];
+      return: false;
+    end:
+    j= j + 1;
+  end:
+  return: true
+end:
+
+// Graph colouring with conservative move coalescing. Gives [a location per value, stack slots used]. //
+define: allocate, lo;
+  blocks= lo["blocks"];
+  layout= lo["layout"];
+  nb= len: blocks;
+  nv= lo["nv"];
+  words= shift_right: nv + 31, 5;
+  live_in= [];
+  i= 0;
+  while: i < nb;
+    x= new_bits: words;
+    push: live_in, x;
+    i= i + 1;
+  end:
+  backwards= copy_list: layout;
+  backwards= reverse: backwards;
+  while: true;
+    changed= false;
+    for: b, backwards;
+      live= live_out: lo, b, live_in, words;
+      vs= term_uses: blocks[b][1];
+      for: v, vs;
+        set_bit: live, v;
+      end:
+      code= blocks[b][0];
+      j= len: code;
+      while: j > 0;
+        j= j - 1;
+        ins= code[j];
+        d= def_of: ins;
+        if: d != none;
+          unset_bit: live, d;
+        end:
+        vs= uses_of: ins;
+        for: v, vs;
+          set_bit: live, v;
+        end:
+      end:
+      same= same_bits: live, live_in[b];
+      if: not same;
+        live_in[b]= live;
+        changed= true;
+      end:
+    end:
+    if: not changed;
+      break;
+    end:
+  end:
+
+  // How much it costs to keep a value in memory: its uses, weighted by loop depth. //
+  depth= new_bits: nb;
+  when= new_bits: nb;
+  for: j, 0 to nb - 1;
+    when[j]= 1000000000;
+  end:
+  k= 0;
+  for: b, layout;
+    when[b]= k;
+    k= k + 1;
+  end:
+  k= 0;
+  for: b, layout;
+    nexts= succ: blocks[b][1];
+    for: t, nexts;
+      if: when[t] <= k;
+        q= when[t];
+        while: q <= k;
+          inside= layout[q];
+          depth[inside]= smaller: depth[inside] + 1, 6;
+          q= q + 1;
+        end:
+      end:
+    end:
+    k= k + 1;
+  end:
+  weight= new_bits: nv;
+  adj= [];
+  i= 0;
+  while: i < nv;
+    x= new_bits: words;
+    push: adj, x;
+    i= i + 1;
+  end:
+  deg= new_bits: nv;
+  across= new_bits: nv;
+  moves= [];
+  for: b, layout;
+    w= shift_left: 1, 3 * depth[b];
+    live= live_out: lo, b, live_in, words;
+    t= blocks[b][1];
+    if: t[0] == "step";
+      v= t[1];
+      weight[v]= weight[v] + w;
+      xs= members: live;
+      for: x, xs;
+        link: adj, deg, v, x;
+      end:
+    end:
+    vs= term_uses: t;
+    for: v, vs;
+      weight[v]= weight[v] + w;
+      set_bit: live, v;
+    end:
+    code= blocks[b][0];
+    j= len: code;
+    while: j > 0;
+      j= j - 1;
+      ins= code[j];
+      d= def_of: ins;
+      if: d != none;
+        weight[d]= weight[d] + w;
+        unset_bit: live, d;
+        same= none;
+        if: ins[0] == "mov";
+          if: ins[2][0] == "v";
+            same= ins[2][1];
+            push: moves, [d, same, depth[b]];
+          end:
+        end:
+        xs= members: live;
+        for: x, xs;
+          if: x != same;
+            link: adj, deg, d, x;
+          end:
+        end:
+        if: ins[0] == "call" or ins[0] == "rt";
+          for: x, xs;
+            across[x]= 1;
+          end:
+        end:
+      end:
+      vs= uses_of: ins;
+      for: v, vs;
+        weight[v]= weight[v] + w;
+        set_bit: live, v;
+      end:
+    end:
+  end:
+  params= lo["params"];
+  np= len: params;
+  k= 0;
+  for: a, params;
+    q= k + 1;
+    while: q < np;
+      link: adj, deg, a, params[q];
+      q= q + 1;
+    end:
+    xs= members: live_in[layout[0]];
+    for: x, xs;
+      link: adj, deg, a, x;
+    end:
+    k= k + 1;
+  end:
+
+  // Coalesce copies where that provably cannot turn a colourable graph into one that spills. //
+  alias= [];
+  i= 0;
+  while: i < nv;
+    push: alias, i;
+    i= i + 1;
+  end:
+  ordered= [];
+  level= 6;
+  while: level >= 0;
+    for: m, moves;
+      if: m[2] == level;
+        push: ordered, m;
+      end:
+    end:
+    level= level - 1;
+  end:
+  for: m, ordered;
+    a= root: alias, m[0];
+    b= root: alias, m[1];
+    clash= a == b;
+    if: not clash;
+      clash= test_bit: adj[a], b;
+    end:
+    if: not clash;
+      either= across[a] == 1 or across[b] == 1;
+      room= k_of: either;
+      both= new_bits: words;
+      j= 0;
+      while: j < words;
+        both[j]= bit_or: adj[a][j], adj[b][j];
+        j= j + 1;
+      end:
+      heavy= 0;
+      xs= members: both;
+      for: x, xs;
+        need= k_of:; across[x] == 1 |;
+        if: deg[x] >= need;
+          heavy= heavy + 1;
+        end:
+      end:
+      if: heavy < room;
+        alias[b]= a;
+        if: across[b] == 1;
+          across[a]= 1;
+        end:
+        weight[a]= weight[a] + weight[b];
+        xs= members: adj[b];
+        adj[b]= new_bits: words;
+        deg[b]= 0;
+        for: x, xs;
+          unset_bit: adj[x], b;
+          deg[x]= deg[x] - 1;
+          link: adj, deg, a, x;
+        end:
+      end:
+    end:
+  end:
+
+  nodes= [];
+  i= 0;
+  while: i < nv;
+    r= root: alias, i;
+    if: r == i;
+      push: nodes, i;
+    end:
+    i= i + 1;
+  end:
+  remaining= copy_list: deg;
+  gone= new_bits: nv;
+  stack= [];
+  low= [];
+  for: v, nodes;
+    need= k_of:; across[v] == 1 |;
+    if: remaining[v] < need;
+      push: low, v;
+    end:
+  end:
+  left= len: nodes;
+  while: left > 0;
+    v= none;
+    waiting= len: low;
+    if: waiting > 0;
+      v= pop: low;
+      if: gone[v] == 1;
+        continue;
+      end:
+    else;
+      // Everything left is constrained: the cheapest per neighbour is the spill candidate. //
+      best= 0;
+      for: x, nodes;
+        if: gone[x] == 0;
+          cost= weight[x] * 64;
+          per= remaining[x] + 1;
+          spare= cost % per;
+          cost= cost - spare;
+          cost= cost / per;
+          if: v == none;
+            v= x;
+            best= cost;
+          elif: cost < best;
+            v= x;
+            best= cost;
+          end:
+        end:
+      end:
+    end:
+    gone[v]= 1;
+    left= left - 1;
+    push: stack, v;
+    xs= members: adj[v];
+    for: n, xs;
+      if: gone[n] == 0;
+        remaining[n]= remaining[n] - 1;
+        need= k_of:; across[n] == 1 |;
+        if: remaining[n] + 1 == need;
+          push: low, n;
+        end:
+      end:
+    end:
+  end:
+  partner= [];
+  color= [];
+  i= 0;
+  while: i < nv;
+    push: partner, [];
+    push: color, none;
+    i= i + 1;
+  end:
+  for: m, ordered;
+    a= root: alias, m[0];
+    b= root: alias, m[1];
+    if: a != b;
+      push: partner[a], b;
+      push: partner[b], a;
+    end:
+  end:
+  slots= 0;
+  while: true;
+    waiting= len: stack;
+    if: waiting == 0;
+      break;
+    end:
+    v= pop: stack;
+    pool= [6, 7, 8, 9, 10, 11, 3, 12, 13, 14, 5];
+    if: across[v] == 1;
+      pool= [3, 12, 13, 14, 5];
+    end:
+    taken= {};
+    xs= members: adj[v];
+    for: n, xs;
+      c= color[n];
+      if: c != none;
+        taken[c[0] & c[1]]= true;
+      end:
+    end:
+    pick= none;
+    for: p, partner[v];
+      c= color[p];
+      if: pick == none and c != none;
+        if: c[0] == "r" and taken[c[0] & c[1]] == none;
+          inpool= has: pool, c[1];
+          if: inpool;
+            pick= c;
+          end:
+        end:
+      end:
+    end:
+    for: r, pool;
+      if: pick == none and taken["r" & r] == none;
+        pick= ["r", r];
+      end:
+    end:
+    if: pick == none;
+      n= 0;
+      while: taken["s" & n] == true;
+        n= n + 1;
+      end:
+      pick= ["s", n];
+      slots= larger: slots, n + 1;
+    end:
+    color[v]= pick;
+  end:
+  loc= [];
+  i= 0;
+  while: i < nv;
+    r= root: alias, i;
+    c= color[r];
+    if: c == none;
+      c= ["r", 0];
+    end:
+    push: loc, c;
+    i= i + 1;
+  end:
+  return: [loc, slots]
+end:
+
+define: operand_key, o, defs;
+  if: o[0] == "v";
+    if: defs[o[1]] == 1;
+      return: "v" & o[1];
+    end:
+    return: none;
+  elif: o[0] == "i";
+    return: "i" & o[1];
+  end:
+  return: "one"
+end:
+
+// Loop-invariant code motion, then common subexpression elimination. //
+define: optimize, lo, loop_head;
+  blocks= lo["blocks"];
+  layout= lo["layout"];
+  nb= len: blocks;
+  defs= new_bits: lo["nv"];
+  for: p, lo["params"];
+    defs[p]= defs[p] + 1;
+  end:
+  for: b, layout;
+    for: ins, blocks[b][0];
+      d= def_of: ins;
+      if: d != none;
+        defs[d]= defs[d] + 1;
+      end:
+    end:
+    t= blocks[b][1];
+    if: t[0] == "step";
+      defs[t[1]]= defs[t[1]] + 1;
+    end:
+  end:
+  when= new_bits: nb;
+  preds= [];
+  for: j, 0 to nb - 1;
+    when[j]= 1000000000;
+    push: preds, [];
+  end:
+  k= 0;
+  for: b, layout;
+    when[b]= k;
+    k= k + 1;
+  end:
+  for: b, layout;
+    nexts= succ: blocks[b][1];
+    for: s, nexts;
+      push: preds[s], b;
+    end:
+  end:
+
+  loops= [];
+  k= 0;
+  for: b, layout;
+    nexts= succ: blocks[b][1];
+    for: t, nexts;
+      if: when[t] <= k and t != loop_head;
+        // Kept sorted by length, earlier ones first among equals. //
+        entry= [when[t], k];
+        size= k - when[t];
+        sorted= [];
+        placed= false;
+        for: l, loops;
+          if: not placed and l[1] - l[0] > size;
+            push: sorted, entry;
+            placed= true;
+          end:
+          push: sorted, l;
+        end:
+        if: not placed;
+          push: sorted, entry;
+        end:
+        loops= sorted;
+      end:
+    end:
+    k= k + 1;
+  end:
+  for: l, loops;
+    body= [];
+    member= {};
+    q= l[0];
+    while: q <= l[1];
+      push: body, layout[q];
+      member["" & layout[q]]= true;
+      q= q + 1;
+    end:
+    outside= [];
+    for: b, body;
+      for: p, preds[b];
+        if: member["" & p] == none;
+          push: outside, p;
+        end:
+      end:
+    end:
+    no= len: outside;
+    if: no != 1;
+      continue;
+    end:
+    pre= outside[0];
+    if: blocks[pre][1][0] != "jmp";
+      continue;
+    end:
+    inside= {};
+    for: b, body;
+      for: ins, blocks[b][0];
+        d= def_of: ins;
+        if: d != none;
+          inside["" & d]= true;
+        end:
+      end:
+      t= blocks[b][1];
+      if: t[0] == "step";
+        inside["" & t[1]]= true;
+      end:
+    end:
+    while: true;
+      moved= [];
+      for: b, body;
+        kept= [];
+        for: ins, blocks[b][0];
+          kind= ins[0];
+          pure= kind == "subsafe" or kind == "remc";
+          if: kind == "bin";
+            pure= ins[1] != "rem";
+          end:
+          fixed= false;
+          d= def_of: ins;
+          if: d != none and pure;
+            fixed= defs[d] == 1;
+            vs= uses_of: ins;
+            for: v, vs;
+              if: inside["" & v] == true;
+                fixed= false;
+              end:
+            end:
+          end:
+          if: fixed;
+            push: moved, ins;
+          else;
+            push: kept, ins;
+          end:
+        end:
+        blocks[b][0]= kept;
+      end:
+      count= len: moved;
+      if: count == 0;
+        break;
+      end:
+      for: ins, moved;
+        d= def_of: ins;
+        inside["" & d]= none;
+        push: blocks[pre][0], ins;
+      end:
+    end:
+  end:
+
+  // Value numbering along chains of blocks that have a single way in. //
+  seen_at= {};
+  for: b, layout;
+    seen= {};
+    np= len: preds[b];
+    if: np == 1;
+      p= preds[b][0];
+      if: when[p] < when[b] and seen_at["" & p] != none;
+        seen= copy_map: seen_at["" & p];
+      end:
+    end:
+    code= blocks[b][0];
+    j= 0;
+    count= len: code;
+    while: j < count;
+      ins= code[j];
+      kind= ins[0];
+      key= none;
+      if: kind == "bin";
+        x= operand_key: ins[3], defs;
+        y= operand_key: ins[4], defs;
+        if: x != none and y != none;
+          key= ins[1] & "|" & x & "|" & y;
+        end:
+      elif: kind == "subsafe";
+        x= operand_key: ins[2], defs;
+        if: x != none;
+          key= "sub|" & x & "|i" & ins[3];
+        end:
+      elif: kind == "remc";
+        x= operand_key: ins[2], defs;
+        if: x != none;
+          key= "remc|" & x & "|" & ins[3];
+        end:
+      end:
+      if: key != none;
+        d= def_of: ins;
+        if: defs[d] == 1;
+          if: seen[key] == none;
+            seen[key]= d;
+          else;
+            code[j]= ["mov", d, ["v", seen[key]]];
+          end:
+        end:
+      end:
+      j= j + 1;
+    end:
+    seen_at["" & b]= seen;
+  end:
+  return: none
+end:
+
+// Jumps that cross or end on a 32-byte boundary fall out of the uop cache on many Intel CPUs, //
+// so pad until the instructions from `from` plus `extra` bytes fit. //
+define: fit, from, extra;
+  end_at= here: |;
+  size= end_at - from + extra;
+  used= from % 32;
+  if: used + size >= 32;
+    pad= 32 - used;
+    nops= ["90", "6690", "0f1f00", "0f1f4000", "0f1f440000", "660f1f440000", "0f1f8000000000", "0f1f840000000000", "660f1f840000000000"];
+    tail= slice_bytes: CODE, from, end_at;
+    global CODE= slice_bytes: CODE, 0, from;
+    filled= 0;
+    while: filled < pad;
+      take= smaller: pad - filled, 9;
+      h: nops[take - 1];
+      filled= filled + take;
+    end:
+    add_bytes: CODE, tail;
+  end:
+  return: none
+end:
+
+define: asm_jcc, cc;
+  at= here: |;
+  fit: at, 6;
+  at= jcc: cc;
+  return: at
+end:
+
+define: asm_jmp;
+  at= here: |;
+  fit: at, 5;
+  at= jmp: |;
+  return: at
+end:
+
+// An opcode with a register and a register-or-stack-slot operand, 64 bits wide. //
+define: rm, A, opcode, reg, l;
+  if: l[0] == "r";
+    x= rex: reg, l[1];
+    byte: x;
+    h: opcode;
+    a= low3: reg;
+    b= low3: l[1];
+    byte: 192 + a * 8 + b;
+  else;
+    hi= shift_right: reg, 3;
+    byte: 72 + hi * 4;
+    h: opcode;
+    a= low3: reg;
+    byte: 132 + a * 8;
+    byte: 36;
+    d32: 8 * l[1] + A["pushed"];
+  end:
+  return: none
+end:
+
+define: fits32, o;
+  if: o[0] == "one";
+    return: true;
+  end:
+  return: o[1] < 1073741824
+end:
+
+define: tagged32, o;
+  if: o[0] == "one";
+    return: 1;
+  end:
+  return: o[1] * 2
+end:
+
+define: asm_load, A, reg, o;
+  if: o[0] == "v";
+    l= A["loc"][o[1]];
+    there= l[0] == "r" and l[1] == reg;
+    if: not there;
+      rm: A, "8b", reg, l;
+    end:
+  else;
+    hi= shift_right: reg, 3;
+    lo3= low3: reg;
+    short= fits32: o;
+    if: short;
+      byte: 72 + hi;
+      byte: 199;
+      byte: 192 + lo3;
+      t= tagged32: o;
+      d32: t;
+    else;
+      byte: 72 + hi;
+      byte: 184 + lo3;
+      tagged: o[1];
+    end:
+  end:
+  return: none
+end:
+
+define: asm_store, A, v, reg;
+  l= A["loc"][v];
+  there= l[0] == "r" and l[1] == reg;
+  if: not there;
+    rm: A, "89", reg, l;
+  end:
+  return: none
+end:
+
+define: trap_if, A, cc;
+  at= asm_jcc: cc;
+  push: A["traps"], at;
+  return: none
+end:
+
+// add (0), sub (5) or cmp (7) of an operand onto reg. //
+define: alu, A, digit, reg, o;
+  opcode= "3b";
+  if: digit == 0;
+    opcode= "03";
+  elif: digit == 5;
+    opcode= "2b";
+  end:
+  if: o[0] == "v";
+    rm: A, opcode, reg, A["loc"][o[1]];
+  else;
+    short= fits32: o;
+    if: short;
+      hi= shift_right: reg, 3;
+      lo3= low3: reg;
+      byte: 72 + hi;
+      byte: 129;
+      byte: 192 + digit * 8 + lo3;
+      t= tagged32: o;
+      d32: t;
+    else;
+      tmp= 1;
+      if: reg == 1;
+        tmp= 2;
+      end:
+      asm_load: A, tmp, o;
+      rm: A, opcode, reg, ["r", tmp];
+    end:
+  end:
+  return: none
+end:
+
+define: load_magic, m;
+  hi= m[0];
+  lo32= m[1];
+  short= hi == 0 and lo32 < 2147483648;
+  if: hi == 4294967295 and lo32 >= 2147483648;
+    short= true;
+  end:
+  if: short;
+    h: "48c7c0";
+    add_int: CODE, lo32, 4;
+  else;
+    h: "48b8";
+    emit_magic_value: m;
+  end:
+  return: none
+end:
+
+define: home_reg, A, v;
+  l= A["loc"][v];
+  if: l[0] == "r";
+    return: l[1];
+  end:
+  return: 0
+end:
+
+define: asm_ins, A, i;
+  k= i[0];
+  loc= A["loc"];
+  if: k == "mov";
+    d= loc[i[1]];
+    a= i[2];
+    from_reg= false;
+    if: a[0] == "v";
+      from_reg= loc[a[1]][0] == "r";
+    end:
+    if: d[0] == "r";
+      asm_load: A, d[1], a;
+    elif: from_reg;
+      asm_store: A, i[1], loc[a[1]][1];
+    else;
+      asm_load: A, 0, a;
+      asm_store: A, i[1], 0;
+    end:
+  elif: k == "subsafe";
+    reg= home_reg: A, i[1];
+    asm_load: A, reg, i[2];
+    alu: A, 5, reg, ["i", i[3]];
+    asm_store: A, i[1], reg;
+  elif: k == "bin";
+    op= i[1];
+    d= i[2];
+    a= i[3];
+    b= i[4];
+    if: op == "add" or op == "sub";
+      digit= 5;
+      if: op == "add";
+        digit= 0;
+      end:
+      dl= loc[d];
+      reg= 0;
+      if: dl[0] == "r";
+        in_place= false;
+        if: a[0] == "v";
+          in_place= loc[a[1]][0] == "r" and loc[a[1]][1] == dl[1];
+        end:
+        clobbers= false;
+        if: b[0] == "v";
+          clobbers= loc[b[1]][0] == "r" and loc[b[1]][1] == dl[1];
+        end:
+        if: in_place or not clobbers;
+          reg= dl[1];
+        end:
+      end:
+      asm_load: A, reg, a;
+      alu: A, digit, reg, b;
+      trap_if: A, "80";
+      asm_store: A, d, reg;
+    elif: op == "mul";
+      asm_load: A, 0, a;
+      h: "48d1f8";
+      if: b[0] == "v";
+        rm: A, "0faf", 0, loc[b[1]];
+      else;
+        asm_load: A, 1, b;
+        rm: A, "0faf", 0, ["r", 1];
+      end:
+      trap_if: A, "80";
+      asm_store: A, d, 0;
+    else;
+      asm_load: A, 0, a;
+      asm_load: A, 1, b;
+      h: "4885c9";
+      trap_if: A, "84";
+      h: "4889c24809ca48c1ea20";
+      wide= asm_jcc: "85";
+      h: "31d2f7f189d0";
+      done= asm_jmp: |;
+      land: wide;
+      h: "489948f7f94889d0";
+      land: done;
+      asm_store: A, d, 0;
+    end:
+  elif: k == "remc";
+    mg= magic: i[3];
+    asm_load: A, 1, i[2];
+    load_magic: mg[0];
+    h: "48f7e9";
+    if: mg[0][0] >= 2147483648;
+      h: "4801ca";
+    end:
+    if: mg[1] > 0;
+      h: "48c1fa";
+      byte: mg[1];
+    end:
+    h: "4889c848c1e83f4801c2";
+    asm_load: A, 0, ["i", i[3]];
+    h: "480fafd04889c84829d0";
+    asm_store: A, i[1], 0;
+  elif: k == "modstep";
+    reg= home_reg: A, i[1];
+    asm_load: A, reg, ["v", i[1]];
+    alu: A, 0, reg, ["v", i[2]];
+    rm: A, "8b", 1, ["r", reg];
+    alu: A, 5, 1, ["i", i[3]];
+    rm: A, "0f49", reg, ["r", 1];
+    asm_store: A, i[1], reg;
+  elif: k == "rt";
+    n= len: i[4];
+    if: i[3] != none;
+      h: "488d05";
+      at= here: |;
+      rel= A["chunks"][i[3]] - at - 4;
+      d32: rel;
+      h: "50";
+      A["pushed"]= A["pushed"] + 8;
+      n= n + 1;
+    end:
+    for: o, i[4];
+      asm_load: A, 0, o;
+      h: "48ffc050";
+      A["pushed"]= A["pushed"] + 8;
+    end:
+    h: "4c89ffbe";
+    d32: i[2];
+    h: "4889e2b9";
+    d32: n;
+    h: "4889e04883e4f0505041ff175c";
+    h: "4881c4";
+    d32: 8 * n;
+    A["pushed"]= A["pushed"] - 8 * n;
+    asm_store: A, i[1], 0;
+  elif: k == "loadbuf";
+    asm_load: A, 1, ["v", i[2]];
+    h: "488b81";
+    d32: 8 * i[3];
+    h: "48ffc8";
+    asm_store: A, i[1], 0;
+  elif: k == "storebuf";
+    asm_load: A, 0, ["v", i[2]];
+    h: "a801";
+    skip= asm_jcc: "85";
+    h: "48ffc0";
+    asm_load: A, 1, ["v", i[1]];
+    h: "488981";
+    d32: 8 * i[3];
+    land: skip;
+  elif: k == "call";
+    for: o, i[3];
+      asm_load: A, 0, o;
+      h: "50";
+      A["pushed"]= A["pushed"] + 8;
+    end:
+    j= len: i[3];
+    while: j > 0;
+      j= j - 1;
+      pop_reg: NAT_ARGS[j];
+      A["pushed"]= A["pushed"] - 8;
+    end:
+    h: "e8";
+    at= here: |;
+    push: CALLS, [at, "fast/" & i[2]];
+    d32: 0;
+    asm_store: A, i[1], 0;
+  end:
+  return: none
+end:
+
+define: emit_ir, lo;
+  chunks= [];
+  nested= lo["chunks"];
+  nc= len: nested;
+  if: nc > 0;
+    over= jmp: |;
+    lo["chunks"]= [];
+    for: c, nested;
+      at= here: |;
+      push: chunks, at;
+      emit_ir: c;
+    end:
+    land: over;
+  end:
+  blocks= lo["blocks"];
+  // Anything still open is unreachable. //
+  for: b, blocks;
+    if: b[1][0] == "open";
+      b[1]= ["ret", ["i", 0]];
+    end:
+  end:
+  // Copies into values nobody reads. //
+  read= {};
+  for: b, blocks;
+    for: ins, b[0];
+      vs= uses_of: ins;
+      for: v, vs;
+        read["" & v]= true;
+      end:
+    end:
+    vs= term_uses: b[1];
+    for: v, vs;
+      read["" & v]= true;
+    end:
+  end:
+  for: p, lo["params"];
+    read["" & p]= true;
+  end:
+  for: b, blocks;
+    kept= [];
+    for: ins, b[0];
+      drop= ins[0] == "mov";
+      if: drop;
+        drop= read["" & ins[1]] == none;
+      end:
+      if: not drop;
+        push: kept, ins;
+      end:
+    end:
+    b[0]= kept;
+  end:
+  // The accumulator loop is not treated as a loop by the passes below. //
+  head= none;
+  if: lo["acc"] != none;
+    head= lo["acc"][1];
+  end:
+  split_ranges: lo;
+  optimize: lo, head;
+  got= allocate: lo;
+  loc= got[0];
+  slots= got[1];
+  saved= [];
+  seen= {};
+  for: l, loc;
+    if: l[0] == "r";
+      r= l[1];
+      callee= r == 3 or r == 12 or r == 13 or r == 14 or r == 5;
+      if: callee and seen["" & r] == none;
+        seen["" & r]= true;
+        push: saved, r;
+      end:
+    end:
+  end:
+  A= {};
+  A["loc"]= loc;
+  A["pushed"]= 0;
+  A["traps"]= [];
+  A["chunks"]= chunks;
+  for: r, saved;
+    push_reg: r;
+  end:
+  if: slots > 0;
+    h: "4881ec";
+    d32: 8 * slots;
+  end:
+  h: "493b6718";
+  trap_if: A, "86";
+  // Move the arguments into their allocated homes, all at once. //
+  params= lo["params"];
+  n= len: params;
+  j= 0;
+  while: j < n;
+    push_reg: NAT_ARGS[j];
+    A["pushed"]= A["pushed"] + 8;
+    j= j + 1;
+  end:
+  while: j > 0;
+    j= j - 1;
+    h: "58";
+    A["pushed"]= A["pushed"] - 8;
+    asm_store: A, params[j], 0;
+  end:
+  layout= lo["layout"];
+  nl= len: layout;
+  at_of= new_bits:; len: blocks |;
+  jumps= [];
+  k= 0;
+  for: b, layout;
+    next= none;
+    if: k + 1 < nl;
+      next= layout[k + 1];
+    end:
+    at_of[b]= here: |;
+    for: ins, blocks[b][0];
+      asm_ins: A, ins;
+    end:
+    t= blocks[b][1];
+    e= t[0];
+    goto_to= none;
+    if: e == "bail";
+      h: "498b6720c3";
+    elif: e == "jmp";
+      goto_to= t[1];
+    elif: e == "br";
+      x= t[2];
+      left= 0;
+      if: x[0] == "v";
+        l= loc[x[1]];
+        if: l[0] == "r";
+          left= l[1];
+        else;
+          asm_load: A, 0, x;
+        end:
+      else;
+        asm_load: A, 0, x;
+      end:
+      // A compare and its jump fuse into one uop, so they are aligned as a unit. //
+      start= here: |;
+      alu: A, 7, left, t[3];
+      fit: start, 6;
+      if: t[4] == next;
+        cc= opposite: t[1];
+        at= jcc: cc;
+        push: jumps, [at, t[5]];
+      else;
+        at= jcc: t[1];
+        push: jumps, [at, t[4]];
+        goto_to= t[5];
+      end:
+    elif: e == "div";
+      asm_load: A, 0, t[1];
+      asm_load: A, 1, t[2];
+      h: "4889c24809ca48c1ea35";
+      wide= asm_jcc: "85";
+      h: "4885c9";
+      trap_if: A, "84";
+      h: "660fefc0f2480f2ac0";
+      h: "660fefc9f2480f2ac9";
+      h: "f20f5ec1";
+      h: "f2480f2cd0";
+      h: "660fefd2f2480f2ad2";
+      h: "660f2ed0";
+      if: t[3] == next;
+        at= asm_jcc: "85";
+        push: jumps, [at, t[4]];
+        at= asm_jmp: |;
+        push: jumps, [at, t[3]];
+      else;
+        at= asm_jcc: "84";
+        push: jumps, [at, t[3]];
+        at= asm_jmp: |;
+        push: jumps, [at, t[4]];
+      end:
+      land: wide;
+      h: "4885c9";
+      trap_if: A, "84";
+      h: "489948f7f94885d2";
+      at= asm_jcc: "84";
+      push: jumps, [at, t[3]];
+      goto_to= t[4];
+    elif: e == "step";
+      reg= home_reg: A, t[1];
+      asm_load: A, reg, ["v", t[1]];
+      alu: A, 0, reg, ["i", 1];
+      at= asm_jcc: "80";
+      push: jumps, [at, t[3]];
+      asm_store: A, t[1], reg;
+      goto_to= t[2];
+    elif: e == "ret";
+      asm_load: A, 0, t[1];
+      if: slots > 0;
+        h: "4881c4";
+        d32: 8 * slots;
+      end:
+      j= len: saved;
+      while: j > 0;
+        j= j - 1;
+        pop_reg: saved[j];
+      end:
+      h: "c3";
+    end:
+    if: goto_to != none and goto_to != next;
+      at= asm_jmp: |;
+      push: jumps, [at, goto_to];
+    end:
+    k= k + 1;
+  end:
+  for: jp, jumps;
+    set_int: CODE, jp[0], at_of[jp[1]] - jp[0] - 4, 4;
+  end:
+  for: t, A["traps"];
+    land: t;
+  end:
+  h: "498b6720c3";
+  return: none
+end:
+
+// What a loop needs for it to run as integer code. //
+define: new_region;
+  R= {};
+  R["vars"]= [];
+  R["seen"]= {};
+  R["inputs"]= {};
+  R["assigned"]= {};
+  return: R
+end:
+
+define: note, R, v;
+  if: R["seen"][v] == none;
+    R["seen"][v]= true;
+    push: R["vars"], v;
+  end:
+  return: none
+end:
+
+// Gives false if the body is not integer code. box[0] holds the variables definitely assigned so far. //
+define: scan_block, R, body, box, loops;
+  for: s, body;
+    good= scan_stmt: R, s, box, loops;
+    if: not good;
+      return: false;
+    end:
+  end:
+  return: true
+end:
+
+define: scan_stmt, R, s, box, loops;
+  k= s[0];
+  set= box[0];
+  if: k == "assign";
+    if: s[3] or s[5] != none or s[6] != none;
+      return: false;
+    end:
+    good= scan_expr: R, s[4], set;
+    if: not good;
+      return: false;
+    end:
+    note: R, s[2];
+    R["assigned"][s[2]]= true;
+    set[s[2]]= true;
+    return: true;
+  elif: k == "expr";
+    if: s[2][0] != "call";
+      return: false;
+    end:
+    good= scan_expr: R, s[2], set;
+    return: good;
+  elif: k == "break" or k == "continue";
+    return: loops > 0;
+  elif: k == "block";
+    good= scan_block: R, s[2], box, loops;
+    return: good;
+  elif: k == "if";
+    after= none;
+    for: arm, s[2];
+      good= scan_cond: R, arm[0], set;
+      if: not good;
+        return: false;
+      end:
+      inner= copy_map: set;
+      ib= [inner];
+      good= scan_block: R, arm[1], ib, loops;
+      if: not good;
+        return: false;
+      end:
+      if: after == none;
+        after= ib[0];
+      else;
+        after= intersect: after, ib[0];
+      end:
+    end:
+    inner= copy_map: set;
+    ib= [inner];
+    good= scan_block: R, s[3], ib, loops;
+    if: not good;
+      return: false;
+    end:
+    if: after == none;
+      after= ib[0];
+    else;
+      after= intersect: after, ib[0];
+    end:
+    box[0]= after;
+    return: true;
+  elif: k == "while";
+    good= scan_cond: R, s[2], set;
+    if: not good;
+      return: false;
+    end:
+    inner= copy_map: set;
+    good= scan_block: R, s[3], [inner], loops + 1;
+    return: good;
+  elif: k == "for";
+    if: s[4] == none;
+      return: false;
+    end:
+    good= scan_expr: R, s[3], set;
+    if: good;
+      good= scan_expr: R, s[4], set;
+    end:
+    if: not good;
+      return: false;
+    end:
+    note: R, s[2];
+    R["assigned"][s[2]]= true;
+    inner= copy_map: set;
+    inner[s[2]]= true;
+    good= scan_block: R, s[5], [inner], loops + 1;
+    return: good;
+  end:
+  return: false
+end:
+
+define: scan_cond, R, e, set;
+  k= e[0];
+  if: k == "bool";
+    return: true;
+  elif: k == "not";
+    good= scan_cond: R, e[1], set;
+    return: good;
+  elif: k == "bin";
+    op= e[1];
+    if: op == "and" or op == "or";
+      good= scan_cond: R, e[2], set;
+      if: good;
+        good= scan_cond: R, e[3], set;
+      end:
+      return: good;
+    end:
+    cmp= is_compare: op;
+    if: cmp;
+      good= scan_expr: R, e[2], set;
+      if: good;
+        good= scan_expr: R, e[3], set;
+      end:
+      return: good;
+    end:
+  end:
+  good= scan_expr: R, e, set;
+  return: good
+end:
+
+define: scan_expr, R, e, set;
+  k= e[0];
+  if: k == "int";
+    return: true;
+  elif: k == "var";
+    note: R, e[1];
+    if: set[e[1]] == none;
+      R["inputs"][e[1]]= true;
+    end:
+    return: true;
+  elif: k == "neg";
+    good= scan_expr: R, e[1], set;
+    return: good;
+  elif: k == "bin";
+    op= e[1];
+    if: op == "+" or op == "-" or op == "*" or op == "%";
+      good= scan_expr: R, e[2], set;
+      if: good;
+        good= scan_expr: R, e[3], set;
+      end:
+      return: good;
+    end:
+  elif: k == "call";
+    if: INTS[e[1]] == true;
+      f= FUNCS[e[1]];
+      want= len: f[1];
+      got= len: e[2];
+      if: want != got;
+        return: false;
+      end:
+      for: a, e[2];
+        good= scan_expr: R, a, set;
+        if: not good;
+          return: false;
+        end:
+      end:
+      return: true;
+    end:
+  end:
+  return: false
+end:
+
+// If s is a loop made only of integer code, emits a guarded call to an optimized version of it. //
+// The caller emits the ordinary loop right after; the jump given back skips over that. //
+define: loop_region, s;
+  if: not OPTIMIZE;
+    return: none;
+  end:
+  k= s[0];
+  is_loop= k == "while";
+  if: k == "for";
+    is_loop= s[4] != none;
+  end:
+  if: not is_loop;
+    return: none;
+  end:
+  R= new_region: |;
+  set= {};
+  good= scan_stmt: R, s, [set], 0;
+  if: not good;
+    return: none;
+  end:
+  slots= [];
+  for: v, R["vars"];
+    sl= lookup: v;
+    if: sl == none;
+      return: none;
+    end:
+    push: slots, sl;
+  end:
+  n= len: slots;
+  if: n > 64;
+    return: none;
+  end:
+  written= keys: R["assigned"];
+  for: v, written;
+    if: FLAGGED[v] == true;
+      return: none;
+    end:
+  end:
+  generic= [];
+  j= 0;
+  for: v, R["vars"];
+    if: R["inputs"][v] == true;
+      load: slots[j];
+      h: "a801";
+      at= jcc: "84";
+      push: generic, at;
+    end:
+    j= j + 1;
+  end:
+  j= n;
+  while: j > 0;
+    j= j - 1;
+    load: slots[j];
+    push_rax: |;
+  end:
+  restore= "418f4720415e415d415c5b5d";
+  h: "4889e2";
+  h: "5553415441554156";
+  h: "41ff772052";
+  h: "488d05";
+  bail= here: |;
+  d32: 0;
+  h: "5049896720";
+  h: "4889d7e8";
+  call_at= here: |;
+  d32: 0;
+  h: "4883c410";
+  h: restore;
+  j= 0;
+  for: v, R["vars"];
+    if: R["assigned"][v] == true;
+      h: "488b8424";
+      d32: 8 * j;
+      store: slots[j];
+    end:
+    j= j + 1;
+  end:
+  drop_stack: n;
+  done= jmp: |;
+  land: bail;
+  h: "5a";
+  h: restore;
+  drop_stack: n;
+  to_generic= jmp: |;
+  land: call_at;
+  region_body: s, R;
+  land: to_generic;
+  for: at, generic;
+    land: at;
+  end:
+  return: done
+end:
+
+define: region_body, s, R;
+  lo= new_lower: "";
+  buf= new_value: lo;
+  lo["params"]= [buf];
+  entry= new_block: lo;
+  place: lo, entry;
+  vars= lo["fr"]["vars"];
+  j= 0;
+  for: name, R["vars"];
+    v= new_value: lo;
+    vars[name]= v;
+    if: R["inputs"][name] == true;
+      emit: lo, ["loadbuf", v, buf, j];
+    else;
+      emit: lo, ["mov", v, ["one"]];
+    end:
+    j= j + 1;
+  end:
+  lower_stmt: lo, s;
+  j= 0;
+  for: name, R["vars"];
+    if: R["assigned"][name] == true;
+      emit: lo, ["storebuf", buf, vars[name], j];
+    end:
+    j= j + 1;
+  end:
+  finish: lo, ["ret", ["i", 0]];
+  emit_ir: lo;
+  return: none
+end:
+
+// Emits the optimized version of an integer function. //
+define: fast_function, f;
+  lo= new_lower: f[0];
+  body= unfold: f;
+  if: body == none;
+    body= f[2];
+  end:
+  names= copy_list: f[1];
+  globs= [];
+  collect: body, names, globs;
+  vars= lo["fr"]["vars"];
+  for: n, names;
+    if: vars[n] == none;
+      vars[n]= new_value: lo;
+    end:
+  end:
+  params= [];
+  for: p, f[1];
+    push: params, vars[p];
+  end:
+  lo["params"]= params;
+  entry= new_block: lo;
+  place: lo, entry;
+  all= [];
+  walk: f[2], all;
+  recursive= false;
+  for: e, all;
+    if: e[0] == "call";
+      if: e[1] == f[0];
+        recursive= true;
+      end:
+    end:
+  end:
+  if: recursive;
+    acc= new_value: lo;
+    head= new_block: lo;
+    emit: lo, ["mov", acc, ["i", 0]];
+    lo["fuel"]= new_value: lo;
+    emit: lo, ["mov", lo["fuel"], ["i", 2097152]];
+    go: lo, head;
+    place: lo, head;
+    lo["acc"]= [acc, head];
+  end:
+  lower_body: lo, body;
+  emit_ir: lo;
+  return: none
+end:
