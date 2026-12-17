@@ -59,3 +59,7 @@ scripts/build-windows.sh       # rhyst.exe, cross-compiled from Linux
 
 0.1.0 is an early release. Expect bugs and breaking changes. What is missing is listed under "Not built yet" and
 "Known limits" in [SPEC.md](SPEC.md).
+
+## License
+
+[MIT](LICENSE)
