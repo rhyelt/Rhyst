@@ -1,7 +1,9 @@
-// A small app: layout, tabs, widgets, scrolling, animation and dialogs. //
+// A small app: layout, tabs, widgets, scrolling, menus, file pickers, a second window, animation and dialogs. //
 use: gui.rhl
+use: storage.rhl
 
-window: "Rhyst app", 720, 520
+main= window: "Rhyst app", 720, 520
+extra= 0
 resizable:
 tab= "Controls"
 name= ""
@@ -20,7 +22,23 @@ if: dark; theme: "dark"; paper= "#181818"; end:
 theme: {radius: 10, accent: color};
 fill: paper;
 
-column:; 24, 20, window_width: | - 48 |;
+choice= menu: "File", ["Open...", "Save notes...", "-", "Quit"];
+if: choice == "Open...";
+    path= pick_file: |;
+    if: path != ""; notes= read: path; tab= "Text"; end:;
+end:
+if: choice == "Save notes...";
+    path= save_file: |;
+    if: path != ""; write: path, notes; end:;
+end:
+if: choice == "Quit"; close_window: |; break; end:
+view= menu: "View", ["New window"];
+if: view == "New window" and extra == 0;
+    extra= window: "Second window", 360, 200;
+    use_window: main;
+end:
+
+column:; 24, 48, window_width: | - 48 |;
 label: "Rhyst app";
 tab= tabs: ["Controls", "Text", "List"], tab;
 spacer: 6;
@@ -60,8 +78,8 @@ if: tab == "Text";
 end:
 
 if: tab == "List";
-    scroll_area:; 24, 100, window_width: | - 48, window_height: | - 120 |;
-    column:; 24, 100, window_width: | - 64 |;
+    scroll_area:; 24, 128, window_width: | - 48, window_height: | - 148 |;
+    column:; 24, 128, window_width: | - 64 |;
     for: i, 1 to 40;
       if:; button:; "Item " & i | ; alert:; "You picked item " & i |; end:;
     end:
@@ -70,4 +88,17 @@ if: tab == "List";
 end:
 
 end_layout: |;
+if: extra != 0;
+    if:; window_open: extra | ;
+        use_window: extra;
+        fill: paper;
+        label: 24, 30, "A second window.";
+        label: 24, 70, "Same program, same variables.";
+        label:; 24, 110, "Clicks so far: " & clicks |;
+        use_window: main;
+    else;
+        close_window: extra;
+        extra= 0;
+    end:;
+end:
 frame:

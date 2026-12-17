@@ -520,3 +520,60 @@ screenshot: "{d}/a.bmp""##));
     }
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Several windows each keep their own pixels, and the clipboard functions round-trip.
+#[test]
+fn gui_windows_menu_clipboard() {
+    if under_wine() {
+        return;
+    }
+    let (dir, d) = scratch("windows");
+    let src = dir.join("t.rhy");
+    let run = |code: String| {
+        fs::write(&src, format!("use: console.rhl\nuse: gui.rhl\n{code}\n")).unwrap();
+        Command::new(rhyst()).arg("run").arg(&src).env("RHYST_GUI", "headless").output().unwrap()
+    };
+    let out = run(format!(r##"a= window: "one", 40, 40
+b= window: "two", 20, 20
+print: a, b
+fill: "#ff0000"
+print:; window_width:
+use_window: a
+fill: "#0000ff"
+print:; window_width:
+screenshot: "{d}/a.bmp"
+use_window: b
+screenshot: "{d}/b.bmp"
+close_window: b
+print:; window_open: b | , window_open: | , window_width: |
+copy_text: "kept"
+print:; paste_text:
+chosen= menu: "File", ["Open", "-", "Quit"]
+picked= pick_file:
+print:; "[" & chosen & picked & "]"
+"##));
+    let text = String::from_utf8_lossy(&out.stdout).replace('\r', "");
+    assert_eq!(text, "1, 2\n20\n40\nfalse, true, 40\nkept\n[]\n", "{}", String::from_utf8_lossy(&out.stderr));
+    let pixel = |name: &str| fs::read(dir.join(name)).unwrap()[54..57].to_vec();
+    assert_eq!(pixel("a.bmp"), [255, 0, 0]);
+    assert_eq!(pixel("b.bmp"), [0, 0, 255]);
+
+    for (code, wanted) in [("window: \"t\", 9, 9\nuse_window: 7", "there is no window number 7"), ("a= window: \"t\", 9, 9\nb= window: \"t\", 9, 9\nclose_window: b\nuse_window: b", "that window has been closed")] {
+        let out = run(code.to_string());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(wanted), "{code}: {err}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The real Win32 clipboard, and two real windows at once.
+#[cfg(windows)]
+#[test]
+fn gui_real_clipboard_and_windows() {
+    let (dir, _) = scratch("clipboard");
+    let src = dir.join("t.rhy");
+    fs::write(&src, "use: console.rhl\nuse: gui.rhl\na= window: \"a\", 200, 100\nb= window: \"b\", 200, 100\nframe:\ncopy_text: \"through windows\"\nprint:; paste_text:\nprint:; window_open: a | , window_open: b\nclose_window: b\nclose_window: a\n").unwrap();
+    let out = Command::new(rhyst()).arg("run").arg(&src).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout).replace('\r', ""), "through windows\ntrue, true\n", "{}", String::from_utf8_lossy(&out.stderr));
+    fs::remove_dir_all(&dir).unwrap();
+}

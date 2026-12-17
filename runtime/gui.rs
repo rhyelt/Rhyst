@@ -136,8 +136,11 @@ fn in_rounded(px: i64, py: i64, x: i64, y: i64, w: i64, h: i64, r: i64) -> bool 
     dx * dx + dy * dy <= r * r * 64
 }
 
+/// What the keyboard did, in order. Keys carry their modifiers, like "ctrl+shift+left".
+enum Event { Char(char), Key(String) }
 #[derive(Default)]
 struct Input {
+    events: Vec<Event>,
     mouse: (i64, i64),
     down: [bool; 3],
     clicked: [bool; 3],
@@ -154,6 +157,9 @@ struct Layout { row: bool, x: i64, y: i64, w: i64, along: i64, across: i64 }
 struct Area { id: (i64, i64), x: i64, y: i64, w: i64, h: i64, clip: [i64; 4], off: (i64, i64), bottom: i64 }
 /// An open dropdown list.
 struct Popup { id: (i64, i64), x: i64, y: i64, w: i64, row: i64, options: Vec<String>, chosen: Option<String> }
+/// The caret and selection of the text box that has the keyboard, counted in characters.
+#[derive(Default)]
+struct Edit { caret: usize, anchor: usize, scroll: i64, selecting: bool, follow: bool }
 struct Animation { from: i64, to: i64, start: i64 }
 
 struct Gui {
@@ -176,6 +182,11 @@ struct Gui {
     delta: i64,
     /// The text box that has the keyboard, and the slider being dragged, by position.
     focus: Option<(i64, i64)>,
+    edit: Edit,
+    /// What was copied, for a program running without a real window.
+    copied: String,
+    /// Where the next menu: goes in the menu bar.
+    menu_x: i64,
     drag: Option<(i64, i64)>,
     layouts: Vec<Layout>,
     areas: Vec<Area>,
@@ -187,13 +198,21 @@ struct Gui {
     timers: BTreeMap<i64, i64>,
     pictures: BTreeMap<String, png::Picture>,
 }
-static mut GUI: Option<Gui> = None;
+static mut GUIS: Vec<Option<Gui>> = Vec::new();
+/// The window that drawing and input go to.
+static mut CURRENT: usize = 0;
 
 unsafe fn gui(c: &Ctx) -> &'static mut Gui {
-    match GUI.as_mut() {
+    match GUIS.get_mut(CURRENT).and_then(|g| g.as_mut()) {
         Some(g) => { g.opacity = look().opacity; g }
         None => c.err("there is no window yet. Open one first, like  window: \"My app\", 640, 480"),
     }
+}
+unsafe fn which(c: &Ctx, a: &[V]) -> usize {
+    let Some(v) = a.first() else { return CURRENT };
+    let n = num(c, *v);
+    if n < 1 || n as usize > GUIS.len() { c.err(&format!("there is no window number {}. window: gives back the number of the window it opens", n)) }
+    n as usize - 1
 }
 unsafe fn num(c: &Ctx, v: V) -> i64 {
     let Some((m, sc)) = as_num(v) else { wrong(c, v, format!("expected a number, got {}", type_name(v))) };
@@ -396,6 +415,7 @@ impl Gui {
                 self.rounded(p.x, p.y, p.w, h, l.radius.min(8), l.field);
                 for (i, o) in p.options.iter().enumerate() {
                     let y = p.y + i as i64 * p.row;
+                    if o == "-" { self.rect(p.x + 8, y + p.row / 2, p.w - 16, 1, l.track); continue }
                     if self.over(p.x, y, p.w, p.row) { self.rounded(p.x, y, p.w, p.row, l.radius.min(8), l.hover) }
                     let th = l.height(l.text_size);
                     self.text(l, p.x + 10, y + (p.row - th) / 2, o, l.text_color, l.text_size);
@@ -431,7 +451,8 @@ impl Gui {
         }
         (self.w, self.h, self.px, self.clip) = (w, h, px, [0, 0, w, h]);
     }
-    unsafe fn frame(&mut self, l: &mut Look) {
+    unsafe fn frame(&mut self, l: &mut Look, pace: bool) {
+        self.menu_x = 0;
         let showing = self.back.is_some() && !self.input.closed;
         if showing { self.show(l) }
         self.tip = None;
@@ -443,13 +464,14 @@ impl Gui {
         i.scroll = 0;
         i.pressed.clear();
         i.typed.clear();
-        if !i.down[0] { self.drag = None }
+        i.events.clear();
+        if !i.down[0] { self.drag = None; self.edit.selecting = false }
         if showing {
             if let Some(back) = self.back.as_mut() { back.poll(&mut self.input) }
             if let Some((w, h)) = self.input.resized.take() { self.resize(w, h) }
             // About 60 frames a second.
             let now = now_ns();
-            if self.next_frame > now {
+            if pace && self.next_frame > now {
                 let wait = [0i64, (self.next_frame - now).min(50_000_000)];
                 sys(35, wait.as_ptr() as usize, 0, 0, 0, 0, 0);
             }
@@ -463,13 +485,303 @@ impl Gui {
             if let Some(p) = self.popup.as_mut() {
                 let (mx, my) = self.input.mouse;
                 if mx >= p.x && mx < p.x + p.w && my >= p.y && my < p.y + p.row * p.options.len() as i64 {
-                    p.chosen = Some(p.options[((my - p.y) / p.row) as usize].clone());
+                    let picked = &p.options[((my - p.y) / p.row) as usize];
+                    if picked != "-" { p.chosen = Some(picked.clone()) }
                 } else {
                     self.popup = None;
                 }
                 self.input.clicked[0] = false;
             }
         }
+    }
+    unsafe fn copy(&mut self, t: &str) {
+        match self.back.as_mut() { Some(b) => b.copy(t), None => self.copied = String::from(t) }
+    }
+    unsafe fn paste(&mut self) -> String {
+        match self.back.as_mut() { Some(b) => b.paste(), None => self.copied.clone() }
+    }
+    /// A text box, or with `area` a text area. Draws it and returns the text after this frame's editing.
+    unsafe fn editor(&mut self, l: &mut Look, r: [i64; 4], value: String, area: bool) -> String {
+        let [x, y, w, h] = r;
+        let size = l.text_size;
+        let (th, lh) = (l.height(size), l.line_height(size));
+        let pad = 6 + (l.radius.min(h / 2) / 3);
+        let room = (w - 2 * pad - 4).max(1);
+        let (tx, ty) = (x + pad, if area { y + 7 } else { y + (h - th) / 2 });
+        let fit = ((h - 12) / lh.max(1)).max(1);
+        let id = (x, y);
+        let mut t: Vec<char> = value.chars().collect();
+        let width = |l: &mut Look, t: &[char]| l.width(&t.iter().collect::<String>(), size);
+        // The start and end of each line as shown.
+        let lines = |l: &mut Look, t: &[char]| -> Vec<(usize, usize)> {
+            if !area { return alloc::vec![(0, t.len())] }
+            let mut out = Vec::new();
+            let (mut start, mut used, mut space, mut i) = (0, 0, None, 0);
+            while i < t.len() {
+                if t[i] == '\n' { out.push((start, i)); i += 1; (start, used, space) = (i, 0, None); continue }
+                let cw = width(l, &t[i..i + 1]);
+                if used + cw > room && i > start && t[i] != ' ' {
+                    let cut = space.unwrap_or(i);
+                    out.push((start, cut));
+                    (start, used, space) = (cut, width(l, &t[cut..i]), None);
+                    continue
+                }
+                used += cw;
+                if t[i] == ' ' { space = Some(i + 1) }
+                i += 1;
+            }
+            out.push((start, t.len()));
+            out
+        };
+        let line_of = |rows: &[(usize, usize)], at: usize| rows.iter().rposition(|row| row.0 <= at).unwrap_or(0);
+        let nearest = |l: &mut Look, t: &[char], row: (usize, usize), px: i64| -> usize {
+            let mut before = 0;
+            for i in row.0..row.1 {
+                let after = width(l, &t[row.0..i + 1]);
+                if px < (before + after) / 2 { return i }
+                before = after;
+            }
+            row.1
+        };
+        let at_mouse = |g: &Gui, l: &mut Look, t: &[char], rows: &[(usize, usize)], scroll: i64| {
+            let (mx, my) = (g.input.mouse.0 - g.off.0 - tx, g.input.mouse.1 - g.off.1 - ty);
+            let row = if area { (scroll + my.div_euclid(lh.max(1))).clamp(0, rows.len() as i64 - 1) as usize } else { 0 };
+            nearest(l, t, rows[row], if area { mx } else { mx + scroll })
+        };
+        if self.input.clicked[0] {
+            if self.over(x, y, w, h) {
+                if self.focus != Some(id) { self.focus = Some(id); self.edit = Edit::default() }
+                let rows = lines(l, &t);
+                let at = at_mouse(self, l, &t, &rows, self.edit.scroll);
+                self.edit.caret = at;
+                if !self.input.held.iter().any(|k| k == "shift") { self.edit.anchor = at }
+                (self.edit.selecting, self.edit.follow) = (true, true);
+                self.input.clicked[0] = false;
+            } else if self.focus == Some(id) { self.focus = None }
+        }
+        let focused = self.focus == Some(id);
+        if focused {
+            self.edit.caret = self.edit.caret.min(t.len());
+            self.edit.anchor = self.edit.anchor.min(t.len());
+            if self.edit.selecting && self.input.down[0] {
+                let rows = lines(l, &t);
+                let at = at_mouse(self, l, &t, &rows, self.edit.scroll);
+                if at != self.edit.caret { self.edit.caret = at; self.edit.follow = true }
+            }
+            let events = core::mem::take(&mut self.input.events);
+            for e in &events {
+                self.edit.follow = true;
+                let (mut a, mut b) = (self.edit.caret.min(self.edit.anchor), self.edit.caret.max(self.edit.anchor));
+                let mut insert: Option<String> = None;
+                match e {
+                    Event::Char(ch) => if !ch.is_control() { insert = Some(ch.to_string()) },
+                    Event::Key(k) => {
+                        let shift = k.contains("shift+");
+                        let ctrl = k.contains("ctrl+");
+                        let name = k.rsplit('+').next().unwrap_or("");
+                        let rows = lines(l, &t);
+                        let caret = self.edit.caret;
+                        let row = line_of(&rows, caret);
+                        let to = match name {
+                            "left" => Some(if a != b && !shift { a } else { caret.saturating_sub(1) }),
+                            "right" => Some(if a != b && !shift { b } else { (caret + 1).min(t.len()) }),
+                            "home" => Some(rows[row].0),
+                            "end" => Some(rows[row].1),
+                            "up" | "down" if area => {
+                                let target = if name == "up" { row.saturating_sub(1) } else { (row + 1).min(rows.len() - 1) };
+                                let px = width(l, &t[rows[row].0..caret]);
+                                Some(nearest(l, &t, rows[target], px))
+                            }
+                            _ => None,
+                        };
+                        if let Some(to) = to {
+                            self.edit.caret = to;
+                            if !shift { self.edit.anchor = to }
+                            continue
+                        }
+                        match name {
+                            "a" if ctrl => { self.edit.anchor = 0; self.edit.caret = t.len() }
+                            "c" | "x" if ctrl && a != b => {
+                                let cut: String = t[a..b].iter().collect();
+                                self.copy(&cut);
+                                if name == "x" { insert = Some(String::new()) }
+                            }
+                            "v" if ctrl => {
+                                let p = self.paste().replace('\r', "");
+                                if !p.is_empty() { insert = Some(if area { p } else { p.replace('\n', " ") }) }
+                            }
+                            "enter" if area => insert = Some(String::from("\n")),
+                            "backspace" => {
+                                if a == b { a = a.saturating_sub(1) }
+                                if a != b { insert = Some(String::new()) }
+                            }
+                            "delete" => {
+                                if a == b { b = (b + 1).min(t.len()) }
+                                if a != b { insert = Some(String::new()) }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if let Some(new) = insert {
+                    let new: Vec<char> = new.chars().collect();
+                    let n = new.len();
+                    t.splice(a..b, new);
+                    self.edit.caret = a + n;
+                    self.edit.anchor = a + n;
+                }
+            }
+            self.input.events = events;
+        }
+        let rows = lines(l, &t);
+        let caret = if focused { self.edit.caret } else { 0 };
+        let row = line_of(&rows, caret);
+        let mut scroll = 0;
+        if focused {
+            scroll = self.edit.scroll;
+            if area {
+                if self.over(x, y, w, h) && self.input.scroll != 0 { scroll -= self.input.scroll; self.input.scroll = 0 }
+                if self.edit.follow { scroll = scroll.clamp(row as i64 - fit + 1, row as i64) }
+                scroll = scroll.clamp(0, (rows.len() as i64 - fit).max(0));
+            } else {
+                let cx = width(l, &t[..caret]);
+                scroll = scroll.clamp((cx - room).max(0), cx);
+            }
+            self.edit.scroll = scroll;
+            self.edit.follow = false;
+        }
+        self.panel(l, x, y, w, h, l.radius, l.field, if focused { l.accent } else { l.border });
+        let saved = (self.clip, self.bottom);
+        let (ox, oy) = self.off;
+        self.clip = [saved.0[0].max(tx + ox), saved.0[1].max(y + 2 + oy), saved.0[2].min(tx + room + 4 + ox), saved.0[3].min(y + h - 2 + oy)];
+        if self.clip[0] < self.clip[2] && self.clip[1] < self.clip[3] {
+            let (first, count, shift) = if area { (scroll as usize, fit as usize + 1, 0) } else { (0, 1, scroll) };
+            for (n, line) in rows.iter().enumerate().skip(first).take(count) {
+                let top = ty + (n - first) as i64 * lh;
+                if focused {
+                    let (a, b) = (caret.min(self.edit.anchor).max(line.0), caret.max(self.edit.anchor).min(line.1));
+                    if a < b {
+                        let (l0, l1) = (width(l, &t[line.0..a]), width(l, &t[line.0..b]));
+                        let before = self.opacity;
+                        self.opacity = 30;
+                        self.rect(tx - shift + l0, top - 2, l1 - l0, th + 4, l.accent);
+                        self.opacity = before;
+                    }
+                }
+                let shown: String = t[line.0..line.1].iter().collect();
+                self.text(l, tx - shift, top, &shown, l.text_color, size);
+                if focused && n == row {
+                    let cx = width(l, &t[line.0..caret.clamp(line.0, line.1)]);
+                    self.rect(tx - shift + cx, top - 2, 2, th + 4, l.accent);
+                }
+            }
+        }
+        (self.clip, self.bottom) = (saved.0, saved.1.max(y + h));
+        t.into_iter().collect()
+    }
+    /// A window-sized chooser for a file (0), a place to save (1) or a folder (2). Empty text if cancelled.
+    unsafe fn picker(&mut self, l: &mut Look, mode: usize, start: String) -> String {
+        if self.back.is_none() { return String::new() }
+        let saved = (self.off, self.clip, self.opacity);
+        let behind = self.px.clone();
+        self.popup = None;
+        self.tip = None;
+        self.input.clicked = [false; 3];
+        let mut folder = start;
+        let mut name = String::new();
+        let mut scroll = 0i64;
+        let mut listed: Option<Vec<(String, bool)>> = None;
+        let mut answer: Option<String> = None;
+        let join = |folder: &str, n: &str| if folder == "." { String::from(n) } else { format!("{}/{}", folder.trim_end_matches('/'), n) };
+        while answer.is_none() && !self.input.closed {
+            if listed.is_none() {
+                let mut all: Vec<(String, bool)> = entries(&folder, true).unwrap_or_default().into_iter()
+                    .map(|n| { let dir = is_folder(&join(&folder, &n)); (n, dir) })
+                    .filter(|e| e.1 || mode != 2).collect();
+                all.sort_by(|a, b| (!a.1, a.0.to_lowercase()).cmp(&(!b.1, b.0.to_lowercase())));
+                all.insert(0, (String::from(".."), true));
+                listed = Some(all);
+                scroll = 0;
+            }
+            (self.off, self.clip, self.opacity) = ((0, 0), [0, 0, self.w, self.h], 100);
+            let (x, y, w, h) = (8, 8, self.w - 16, self.h - 16);
+            let th = l.height(l.text_size);
+            let row = th + 12;
+            self.rect(0, 0, self.w, self.h, l.field);
+            self.border(x, y, w, h, l.radius, 1, l.border);
+            let heading = ["Open a file", "Save as", "Choose a folder"][mode];
+            self.text(l, x + 14, y + 12, heading, l.text_color, l.text_size);
+            let place = if folder == "." { String::from("this folder") } else { folder.clone() };
+            self.text(l, x + 14, y + 16 + row, &place, l.accent, l.text_size);
+            let top = y + 16 + 2 * row;
+            let bottom = y + h - 54 - if mode == 1 { row + 14 } else { 0 };
+            let list = listed.as_ref().unwrap();
+            scroll = (scroll - self.input.scroll * 2).clamp(0, (list.len() as i64 - (bottom - top) / row).max(0));
+            let mut enter: Option<String> = None;
+            self.clip = [x + 1, top.max(0), x + w - 1, bottom.min(self.h)];
+            for (n, (entry, dir)) in list.iter().enumerate().skip(scroll as usize) {
+                let ry = top + (n as i64 - scroll) * row;
+                if ry >= bottom { break }
+                if !dir && *entry == name { self.rect(x + 8, ry, w - 16, row, l.pressed) }
+                else if self.over(x + 8, ry, w - 16, row) { self.rect(x + 8, ry, w - 16, row, l.hover) }
+                let shown = if *dir { format!("{}/", entry) } else { entry.clone() };
+                self.text(l, x + 18, ry + 6, &shown, l.text_color, l.text_size);
+                if self.take_click(x + 8, ry, w - 16, row) {
+                    if *dir { enter = Some(entry.clone()) } else { name = entry.clone() }
+                }
+            }
+            self.clip = [0, 0, self.w, self.h];
+            if mode == 1 {
+                for e in &self.input.events {
+                    match e {
+                        Event::Char(ch) if !ch.is_control() && !matches!(ch, '/' | '\\') => name.push(*ch),
+                        Event::Key(k) if k == "backspace" => { name.pop(); }
+                        _ => {}
+                    }
+                }
+                self.text(l, x + 14, bottom + 14, "Name:", l.text_color, l.text_size);
+                let fx = x + 24 + l.width("Name:", l.text_size);
+                self.rounded(fx, bottom + 6, x + w - fx - 14, row + 4, l.radius.min(8), l.background);
+                let shown = format!("{}|", name);
+                self.text(l, fx + 8, bottom + 14, &shown, l.text_color, l.text_size);
+            }
+            let ok = ["Open", "Save", "Choose"][mode];
+            for (n, label) in [ok, "Cancel"].iter().enumerate() {
+                let (bw, by) = (110.min((w - 30) / 2), y + h - 44);
+                let bx = x + w - (2 - n as i64) * (bw + 10);
+                self.rounded(bx, by, bw, 34, l.radius, if self.over(bx, by, bw, 34) { l.hover } else { l.background });
+                self.border(bx, by, bw, 34, l.radius, 1, l.border);
+                let tw = l.width(label, l.text_size);
+                self.text(l, bx + (bw - tw) / 2, by + (34 - th) / 2, label, l.text_color, l.text_size);
+                if self.take_click(bx, by, bw, 34) {
+                    if n == 1 { answer = Some(String::new()) }
+                    else if mode == 2 { answer = Some(folder.clone()) }
+                    else if !name.is_empty() { answer = Some(join(&folder, &name)) }
+                }
+            }
+            if self.input.pressed.iter().any(|k| k == "escape") { answer = Some(String::new()) }
+            if let Some(into) = enter {
+                folder = if into != ".." { join(&folder, &into) }
+                    else if folder == "." { String::from("..") }
+                    else if folder.split('/').all(|p| p == "..") { folder + "/.." }
+                    else if folder == "/" { folder }
+                    else { match folder.rsplit_once('/') { Some(("", _)) => String::from("/"), Some((up, _)) => String::from(up), None => String::from(".") } };
+                listed = None;
+                if mode == 0 { name.clear() }
+            }
+            if answer.is_none() {
+                let areas = core::mem::take(&mut self.areas);
+                let layouts = core::mem::take(&mut self.layouts);
+                self.frame(l, true);
+                (self.areas, self.layouts) = (areas, layouts);
+            }
+        }
+        if behind.len() == self.px.len() { self.px.copy_from_slice(&behind) } else { let p = self.paper; self.px.fill(p) }
+        (self.off, self.clip, self.opacity) = saved;
+        self.input.clicked = [false; 3];
+        self.input.pressed.clear();
+        self.input.events.clear();
+        answer.unwrap_or_default()
     }
     /// A message with buttons, over a dimmed copy of the window. Returns the button clicked.
     unsafe fn dialog(&mut self, l: &mut Look, message: &str, buttons: &[&str]) -> Option<usize> {
@@ -506,7 +818,7 @@ impl Gui {
             if answer.is_none() {
                 let areas = core::mem::take(&mut self.areas);
                 let layouts = core::mem::take(&mut self.layouts);
-                self.frame(l);
+                self.frame(l, true);
                 (self.areas, self.layouts) = (areas, layouts);
             }
         }
@@ -598,19 +910,26 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             let title = text(a[0]);
             let (w, h) = (a.get(1).map_or(640, |v| num(c, *v)), a.get(2).map_or(480, |v| num(c, *v)));
             if !(1..=16384).contains(&w) || !(1..=16384).contains(&h) { c.err(&format!("a window can't be {} by {} pixels", w, h)) }
-            if GUI.is_some() { c.err("a window is already open. A program has one window at a time") }
             let back = if environment("RHYST_GUI").as_deref() == Some("headless") { None } else {
                 match backend::Window::open(&title, w, h) { Ok(b) => Some(b), Err(e) => c.err(&format!("can't open a window: {}", e)) }
             };
             let now = now_ns();
-            GUI = Some(Gui { w, h, px: alloc::vec![0xffffff; (w * h) as usize], paper: 0xffffff, opacity: 100, off: (0, 0), clip: [0, 0, w, h], bottom: 0,
-                input: Input::default(), back, next_frame: 0, opened: now, last_frame: now, delta: 0, focus: None, drag: None,
+            GUIS.push(Some(Gui { w, h, px: alloc::vec![0xffffff; (w * h) as usize], paper: 0xffffff, opacity: 100, off: (0, 0), clip: [0, 0, w, h], bottom: 0,
+                input: Input::default(), back, next_frame: 0, opened: now, last_frame: now, delta: 0, focus: None, edit: Edit::default(), copied: String::new(), menu_x: 0, drag: None,
                 layouts: Vec::new(), areas: Vec::new(), scrolls: BTreeMap::new(), popup: None, tip: None, last: [0; 4],
-                animations: BTreeMap::new(), timers: BTreeMap::new(), pictures: BTreeMap::new() });
-            TRUE
+                animations: BTreeMap::new(), timers: BTreeMap::new(), pictures: BTreeMap::new() }));
+            CURRENT = GUIS.len() - 1;
+            int(GUIS.len() as i64)
         }
-        401 => b(GUI.as_ref().map_or(false, |g| !g.input.closed)),
-        402 => { gui(c).frame(look()); NONE }
+        401 => { let i = which(c, a); b(GUIS.get(i).and_then(|g| g.as_ref()).map_or(false, |g| !g.input.closed)) }
+        402 => {
+            gui(c);
+            let open: Vec<usize> = (0..GUIS.len()).filter(|i| GUIS[*i].is_some()).collect();
+            for i in &open {
+                if let Some(g) = GUIS[*i].as_mut() { g.frame(look(), Some(i) == open.last()) }
+            }
+            NONE
+        }
         403 => { let col = color(c, a[0]); let g = gui(c); g.paper = col; g.px.fill(col); NONE }
         404 => {
             let col = color(c, a[4]);
@@ -710,48 +1029,13 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             let placed = if area { arity(c, a, 5, 2, "textarea: takes x, y, width, height, text, or height, text inside a row: or column:") }
                 else { arity(c, a, 4, 1, "textbox: takes x, y, width, text, or just text inside a row: or column:") };
             let (g, l) = (gui(c), look());
-            let mut t = text(*a.last().unwrap());
-            let th = l.height(l.text_size);
-            let [x, y, w, h] = if placed {
-                [num(c, a[0]), num(c, a[1]), num(c, a[2]), if area { num(c, a[3]) } else { (th + 12).max(28) }]
-            } else { g.slot(c, l, 200, if area { num(c, a[0]).max(28) } else { (th + 12).max(28) }, true) };
-            g.last = [x, y, w, h];
-            if g.input.clicked[0] {
-                if g.over(x, y, w, h) { g.focus = Some((x, y)) } else if g.focus == Some((x, y)) { g.focus = None }
-            }
-            let focused = g.focus == Some((x, y));
-            if focused {
-                for ch in g.input.typed.chars() {
-                    if !ch.is_control() { t.push(ch) }
-                }
-                for k in &g.input.pressed {
-                    if k == "backspace" { t.pop(); }
-                    if k == "enter" && area { t.push('\n') }
-                }
-            }
-            g.panel(l, x, y, w, h, l.radius, l.field, if focused { l.accent } else { l.border });
-            let pad = 6 + (l.radius.min(h / 2) / 3);
-            let room = w - 2 * pad - 4;
-            // Long text shows its end, where the typing happens.
-            let (shown, tx, ty, endx, endy) = if area {
-                let all = l.wrap(&t, room);
-                let lh = l.line_height(l.text_size);
-                let lines: Vec<&str> = all.split('\n').collect();
-                let fit = ((h - 12) / lh.max(1)).max(1) as usize;
-                let visible = &lines[lines.len().saturating_sub(fit)..];
-                let last = *visible.last().unwrap();
-                (visible.join("\n"), x + pad, y + 7, l.width(last, l.text_size), (visible.len() as i64 - 1) * lh)
-            } else {
-                let mut shown: &str = &t;
-                while !shown.is_empty() && l.width(shown, l.text_size) > room {
-                    let mut rest = shown.chars();
-                    rest.next();
-                    shown = rest.as_str();
-                }
-                (String::from(shown), x + pad, y + (h - th) / 2, l.width(shown, l.text_size), 0)
-            };
-            g.text(l, tx, ty, &shown, l.text_color, l.text_size);
-            if focused { g.rect(tx + 1 + endx, ty + endy - 2, 2, th + 4, l.accent) }
+            let value = text(*a.last().unwrap());
+            let line = (l.height(l.text_size) + 12).max(28);
+            let r = if placed {
+                [num(c, a[0]), num(c, a[1]), num(c, a[2]), if area { num(c, a[3]) } else { line }]
+            } else { g.slot(c, l, 200, if area { num(c, a[0]).max(28) } else { line }, true) };
+            g.last = r;
+            let t = g.editor(l, r, value, area);
             c.str(&t)
         }
         414 => image(c, a),
@@ -771,9 +1055,11 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             NONE
         }
         426 => {
-            if let Some(mut g) = GUI.take() {
+            let i = which(c, a);
+            if let Some(mut g) = GUIS.get_mut(i).and_then(|g| g.take()) {
                 if let Some(back) = g.back.as_mut() { back.close() }
             }
+            if i == CURRENT { CURRENT = GUIS.iter().position(|g| g.is_some()).unwrap_or(0) }
             NONE
         }
         427 => {
@@ -1026,12 +1312,48 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             if let Some(back) = g.back.as_mut() { back.resizable(on, g.w, g.h) }
             NONE
         }
+        453 => { let i = which(c, a); if GUIS[i].is_none() { c.err("that window has been closed") } CURRENT = i; NONE }
+        454 => {
+            let (g, l) = (gui(c), look());
+            let title = text(a[0]);
+            let list = options(c, a[1]);
+            let th = l.height(l.text_size);
+            let h = th + 14;
+            if g.menu_x == 0 { g.rect(0, 0, g.w, h, l.background) }
+            let (x, w) = (g.menu_x, l.width(&title, l.text_size) + 24);
+            g.menu_x += w;
+            let id = (-1_000_000, x);
+            let mut picked = String::new();
+            let mine = g.popup.as_ref().map_or(false, |p| p.id == id);
+            if mine {
+                if let Some(v) = g.popup.as_ref().and_then(|p| p.chosen.clone()) { picked = v; g.popup = None }
+            } else if g.take_click(x, 0, w, h) {
+                let widest = list.iter().map(|o| l.width(o, l.text_size)).max().unwrap_or(0);
+                g.popup = Some(Popup { id, x, y: h, w: widest + 32, row: (th + 12).max(28), options: list, chosen: None });
+            }
+            g.rect(x, 0, w, h, if mine || g.over(x, 0, w, h) { l.hover } else { l.background });
+            g.text(l, x + 12, (h - th) / 2, &title, l.text_color, l.text_size);
+            g.last = [x, 0, w, h];
+            c.str(&picked)
+        }
+        455..=457 => {
+            let start = a.first().map_or(String::from("."), |v| String::from(st(c, *v)).replace('\\', "/"));
+            let t = gui(c).picker(look(), op - 455, start);
+            c.str(&t)
+        }
+        458 => { let t = text(a[0]); gui(c).copy(&t); NONE }
+        459 => { let t = gui(c).paste(); c.str(&t) }
         _ => c.err("unknown gui operation"),
     }
 }
 
-fn hold(i: &mut Input, key: String, down: bool) {
+fn hold(i: &mut Input, key: String, down: bool, ctrl: bool, shift: bool) {
     if down {
+        let mut full = String::new();
+        if ctrl { full.push_str("ctrl+") }
+        if shift { full.push_str("shift+") }
+        full.push_str(&key);
+        i.events.push(Event::Key(full));
         i.pressed.push(key.clone());
         if !i.held.contains(&key) { i.held.push(key) }
     } else {
@@ -1055,6 +1377,11 @@ mod backend {
         delete: u32,
         net_name: u32,
         utf8: u32,
+        clipboard: u32,
+        targets: u32,
+        incoming: u32,
+        /// What this program has copied, while it owns the clipboard.
+        copied: Option<String>,
         keys: Vec<u32>,
         per_key: usize,
         min_key: usize,
@@ -1139,11 +1466,14 @@ mod backend {
             let root = u32at(&d, screen);
             let depth = d[screen + 38];
             if depth != 24 && depth != 32 { return Err(format!("the display uses {} bit color, and 24 is needed", depth)) }
-            let mut win = Window { fd, id: base, gc: base + 1, pixmap: base + 2, pixmap_size: (0, 0), depth, max_request, delete: 0, net_name: 0, utf8: 0, keys: Vec::new(), per_key: 0, min_key, buf: Vec::new(), lost: false };
+            let mut win = Window { fd, id: base, gc: base + 1, pixmap: base + 2, pixmap_size: (0, 0), depth, max_request, delete: 0, net_name: 0, utf8: 0, clipboard: 0, targets: 0, incoming: 0, copied: None, keys: Vec::new(), per_key: 0, min_key, buf: Vec::new(), lost: false };
             let protocols = win.atom("WM_PROTOCOLS")?;
             win.delete = win.atom("WM_DELETE_WINDOW")?;
             win.net_name = win.atom("_NET_WM_NAME")?;
             win.utf8 = win.atom("UTF8_STRING")?;
+            win.clipboard = win.atom("CLIPBOARD")?;
+            win.targets = win.atom("TARGETS")?;
+            win.incoming = win.atom("RHYST_PASTE")?;
             let count = max_key - min_key + 1;
             let ask = [101u8, 0, 2, 0, min_key as u8, count as u8, 0, 0];
             let (first, rest) = win.ask(&ask)?;
@@ -1201,7 +1531,10 @@ mod backend {
             property(&mut o, self.id, self.net_name, self.utf8, 8, t.as_bytes());
             send(self.fd, &o);
         }
-        pub unsafe fn close(&mut self) { sys(3, self.fd, 0, 0, 0, 0, 0); }
+        pub unsafe fn close(&mut self) {
+            if !self.lost { sys(3, self.fd, 0, 0, 0, 0, 0); }
+            self.lost = true;
+        }
         pub unsafe fn resizable(&mut self, on: bool, w: i64, h: i64) {
             let mut hints = [0u32; 18];
             if on { hints[0] = 16; hints[5] = 120; hints[6] = 80 } else {
@@ -1248,6 +1581,57 @@ mod backend {
         fn keysym(&self, code: usize, column: usize) -> u32 {
             self.keys.get((code - self.min_key) * self.per_key + column).copied().unwrap_or(0)
         }
+        pub unsafe fn copy(&mut self, t: &str) {
+            if self.lost { return }
+            self.copied = Some(String::from(t));
+            let mut o = alloc::vec![22u8, 0, 4, 0];
+            words(&mut o, &[self.id, self.clipboard, 0]);
+            send(self.fd, &o);
+        }
+        pub unsafe fn paste(&mut self) -> String {
+            if let Some(t) = &self.copied { return t.clone() }
+            if self.lost { return String::new() }
+            let mut o = alloc::vec![24u8, 0, 6, 0];
+            words(&mut o, &[self.id, self.clipboard, self.utf8, self.incoming, 0]);
+            if !send(self.fd, &o) { return String::new() }
+            let start = now_ns();
+            let mut later = Input::default();
+            loop {
+                if now_ns() - start > 700_000_000 { return String::new() }
+                let mut p = [self.fd as u32, 1u32];
+                if sys(7, p.as_mut_ptr() as usize, 1, 50, 0, 0, 0) <= 0 { continue }
+                let mut e = [0u8; 32];
+                if !recv(self.fd, &mut e) { return String::new() }
+                if e[0] & 0x7f == 31 {
+                    if u32at(&e, 20) == 0 { return String::new() }
+                    let mut o = alloc::vec![20u8, 1, 6, 0];
+                    words(&mut o, &[self.id, self.incoming, 0, 0, 0x100000]);
+                    let Ok((head, data)) = self.ask(&o) else { return String::new() };
+                    let n = (u32at(&head, 16) as usize).min(data.len());
+                    if head[1] != 8 { return String::new() }
+                    return String::from_utf8_lossy(&data[..n]).into_owned()
+                }
+                self.event(&e, &mut later);
+            }
+        }
+        /// Another program wants what we copied.
+        unsafe fn give(&mut self, e: &[u8; 32]) {
+            let (time, requestor, selection, target) = (u32at(e, 4), u32at(e, 12), u32at(e, 16), u32at(e, 20));
+            let mut prop = if u32at(e, 24) == 0 { target } else { u32at(e, 24) };
+            let mut o = Vec::new();
+            match &self.copied {
+                Some(t) if (target == self.utf8 || target == 31) && t.len() + 64 < self.max_request => property(&mut o, requestor, prop, target, 8, t.as_bytes()),
+                Some(_) if target == self.targets => {
+                    let mut raw = Vec::new();
+                    words(&mut raw, &[self.targets, self.utf8, 31]);
+                    property(&mut o, requestor, prop, 4, 32, &raw);
+                }
+                _ => prop = 0,
+            }
+            o.extend_from_slice(&[25, 0, 11, 0]);
+            words(&mut o, &[requestor, 0, 31, time, requestor, selection, target, prop, 0, 0]);
+            send(self.fd, &o);
+        }
         pub unsafe fn poll(&mut self, i: &mut Input) {
             loop {
                 if self.lost { i.closed = true; return }
@@ -1255,46 +1639,52 @@ mod backend {
                 if sys(7, p.as_mut_ptr() as usize, 1, 0, 0, 0, 0) <= 0 { return }
                 let mut e = [0u8; 32];
                 if !recv(self.fd, &mut e) { self.lost = true; continue }
-                let pos = (u16at(&e, 24) as i16 as i64, u16at(&e, 26) as i16 as i64);
-                match e[0] & 0x7f {
-                    kind @ (2 | 3) => {
-                        let code = e[1] as usize;
-                        if code < self.min_key { continue }
-                        let sym = self.keysym(code, 0);
-                        if let Some(name) = key_name(sym) { hold(i, name, kind == 2) }
-                        if kind == 2 && u16at(&e, 28) & 0xc == 0 {
-                            let mut typed = self.keysym(code, (u16at(&e, 28) & 1) as usize);
-                            if typed == 0 { typed = sym }
-                            let n = match typed {
-                                0x20..=0x7e | 0xa0..=0xff => typed,
-                                0x0100_0000..=0x0110_ffff => typed - 0x0100_0000,
-                                _ => 0,
-                            };
-                            if let Some(ch) = char::from_u32(n).filter(|_| n != 0) { i.typed.push(ch) }
-                        }
+                self.event(&e, i);
+            }
+        }
+        unsafe fn event(&mut self, e: &[u8; 32], i: &mut Input) {
+            let pos = (u16at(e, 24) as i16 as i64, u16at(e, 26) as i16 as i64);
+            match e[0] & 0x7f {
+                kind @ (2 | 3) => {
+                    let code = e[1] as usize;
+                    if code < self.min_key { return }
+                    let state = u16at(e, 28);
+                    let sym = self.keysym(code, 0);
+                    if let Some(name) = key_name(sym) { hold(i, name, kind == 2, state & 4 != 0, state & 1 != 0) }
+                    if kind == 2 && state & 0xc == 0 {
+                        let mut typed = self.keysym(code, (state & 1) as usize);
+                        if typed == 0 { typed = sym }
+                        let n = match typed {
+                            0x20..=0x7e | 0xa0..=0xff => typed,
+                            0x0100_0000..=0x0110_ffff => typed - 0x0100_0000,
+                            _ => 0,
+                        };
+                        if let Some(ch) = char::from_u32(n).filter(|_| n != 0) { i.typed.push(ch); i.events.push(Event::Char(ch)) }
                     }
-                    kind @ (4 | 5) => {
-                        i.mouse = pos;
-                        match e[1] {
-                            b @ 1..=3 => {
-                                i.down[b as usize - 1] = kind == 4;
-                                if kind == 4 { i.clicked[b as usize - 1] = true }
-                            }
-                            4 if kind == 4 => i.scroll += 1,
-                            5 if kind == 4 => i.scroll -= 1,
-                            _ => {}
-                        }
-                    }
-                    6 => i.mouse = pos,
-                    10 => { i.held.clear(); i.down = [false; 3] }
-                    22 => i.resized = Some((u16at(&e, 20) as i64, u16at(&e, 22) as i64)),
-                    33 => if u32at(&e, 12) == self.delete { i.closed = true; self.close(); self.lost = true },
-                    1 | 35 => {
-                        let mut skip = alloc::vec![0u8; u32at(&e, 4) as usize * 4];
-                        recv(self.fd, &mut skip);
-                    }
-                    _ => {}
                 }
+                kind @ (4 | 5) => {
+                    i.mouse = pos;
+                    match e[1] {
+                        b @ 1..=3 => {
+                            i.down[b as usize - 1] = kind == 4;
+                            if kind == 4 { i.clicked[b as usize - 1] = true }
+                        }
+                        4 if kind == 4 => i.scroll += 1,
+                        5 if kind == 4 => i.scroll -= 1,
+                        _ => {}
+                    }
+                }
+                6 => i.mouse = pos,
+                10 => { i.held.clear(); i.down = [false; 3] }
+                22 => i.resized = Some((u16at(e, 20) as i64, u16at(e, 22) as i64)),
+                29 => self.copied = None,
+                30 => self.give(e),
+                33 => if u32at(e, 12) == self.delete { i.closed = true; self.close() },
+                1 | 35 => {
+                    let mut skip = alloc::vec![0u8; u32at(e, 4) as usize * 4];
+                    recv(self.fd, &mut skip);
+                }
+                _ => {}
             }
         }
     }
@@ -1311,7 +1701,7 @@ mod backend {
             0x20 => "space".to_string(),
             0x21..=0x7e => (sym as u8 as char).to_lowercase().to_string(),
             0xff08 => "backspace".to_string(), 0xff09 => "tab".to_string(), 0xff0d | 0xff8d => "enter".to_string(),
-            0xff1b => "escape".to_string(), 0xffff => "delete".to_string(),
+            0xff1b => "escape".to_string(), 0xffff => "delete".to_string(), 0xff50 => "home".to_string(), 0xff57 => "end".to_string(),
             0xff51 => "left".to_string(), 0xff52 => "up".to_string(), 0xff53 => "right".to_string(), 0xff54 => "down".to_string(),
             0xffe1 | 0xffe2 => "shift".to_string(), 0xffe3 | 0xffe4 => "ctrl".to_string(), 0xffe9 | 0xffea => "alt".to_string(),
             _ => return None,
@@ -1352,27 +1742,40 @@ mod backend {
         fn SetWindowPos(h: H, after: H, x: i32, y: i32, w: i32, height: i32, flags: u32) -> i32;
         fn SetCapture(h: H) -> H;
         fn ReleaseCapture() -> i32;
+        fn GetKeyState(key: i32) -> i16;
+        fn OpenClipboard(h: H) -> i32;
+        fn CloseClipboard() -> i32;
+        fn EmptyClipboard() -> i32;
+        fn GetClipboardData(format: u32) -> H;
+        fn SetClipboardData(format: u32, data: H) -> H;
+    }
+    #[link(name = "kernel32", kind = "raw-dylib")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> H;
+        fn GlobalLock(h: H) -> *mut u16;
+        fn GlobalUnlock(h: H) -> i32;
+        fn GlobalSize(h: H) -> usize;
     }
     #[link(name = "gdi32", kind = "raw-dylib")]
     extern "system" {
         fn StretchDIBits(dc: H, x: i32, y: i32, w: i32, h: i32, sx: i32, sy: i32, sw: i32, sh: i32, bits: *const u32, info: *const [u32; 11], usage: u32, rop: u32) -> i32;
     }
     // What the window procedure has seen since the last poll.
-    static mut SEEN: Option<Input> = None;
+    static mut SEEN: Vec<(H, Input)> = Vec::new();
     static mut HIGH: u16 = 0;
     fn utf16(t: &str) -> Vec<u16> { t.encode_utf16().chain([0]).collect() }
     fn key_name(vk: usize) -> Option<String> {
         Some(match vk {
             0x30..=0x39 | 0x41..=0x5a => (vk as u8 as char).to_lowercase().to_string(),
             0x20 => "space".to_string(), 0x08 => "backspace".to_string(), 0x09 => "tab".to_string(), 0x0d => "enter".to_string(),
-            0x1b => "escape".to_string(), 0x2e => "delete".to_string(),
+            0x1b => "escape".to_string(), 0x2e => "delete".to_string(), 0x24 => "home".to_string(), 0x23 => "end".to_string(),
             0x25 => "left".to_string(), 0x26 => "up".to_string(), 0x27 => "right".to_string(), 0x28 => "down".to_string(),
             0x10 => "shift".to_string(), 0x11 => "ctrl".to_string(), 0x12 => "alt".to_string(),
             _ => return None,
         })
     }
     unsafe extern "system" fn procedure(h: H, msg: u32, wp: usize, lp: isize) -> isize {
-        let Some(i) = SEEN.as_mut() else { return DefWindowProcW(h, msg, wp, lp) };
+        let Some((_, i)) = SEEN.iter_mut().find(|s| s.0 == h) else { return DefWindowProcW(h, msg, wp, lp) };
         let pos = (lp as i16 as i64, (lp >> 16) as i16 as i64);
         let mut button = |i: &mut Input, n: usize, down: bool| {
             i.mouse = pos;
@@ -1385,13 +1788,13 @@ mod backend {
             0x14 => return 1,
             0x05 => if wp != 1 { i.resized = Some(((lp & 0xffff) as i64, (lp >> 16 & 0xffff) as i64)) },
             0x08 => { i.held.clear(); i.down = [false; 3] }
-            0x100 => { if let Some(k) = key_name(wp) { hold(i, k, true) } }
-            0x101 => { if let Some(k) = key_name(wp) { hold(i, k, false) } }
+            0x100 => { if let Some(k) = key_name(wp) { hold(i, k, true, GetKeyState(0x11) < 0, GetKeyState(0x10) < 0) } }
+            0x101 => { if let Some(k) = key_name(wp) { hold(i, k, false, false, false) } }
             0x102 => {
                 let u = wp as u16;
                 if (0xd800..0xdc00).contains(&u) { HIGH = u } else {
                     let n = if (0xdc00..0xe000).contains(&u) { 0x10000 + ((HIGH as u32 - 0xd800) << 10) + (u as u32 - 0xdc00) } else { u as u32 };
-                    if let Some(ch) = char::from_u32(n).filter(|c| !c.is_control()) { i.typed.push(ch) }
+                    if let Some(ch) = char::from_u32(n).filter(|c| !c.is_control()) { i.typed.push(ch); i.events.push(Event::Char(ch)) }
                 }
             }
             0x200 => i.mouse = pos,
@@ -1416,17 +1819,48 @@ mod backend {
                 icon: 0, cursor: LoadCursorW(0, 32512), background: 0, menu: core::ptr::null(), name: name.as_ptr(), small_icon: 0,
             };
             RegisterClassExW(&class);
-            SEEN = Some(Input::default());
             let style = 0x00ca0000; // title bar, close and minimize, fixed size
             let mut r = [0, 0, w as i32, h as i32];
             AdjustWindowRect(&mut r, style, 0);
             let win = CreateWindowExW(0, name.as_ptr(), utf16(title).as_ptr(), style, 0x80000000u32 as i32, 0x80000000u32 as i32, r[2] - r[0], r[3] - r[1], 0, 0, 0, core::ptr::null_mut());
             if win == 0 { return Err("Windows did not create it. This needs a desktop session".to_string()) }
+            SEEN.push((win, Input::default()));
             ShowWindow(win, 5);
             Ok(Window { h: win })
         }
         pub unsafe fn title(&mut self, t: &str) { SetWindowTextW(self.h, utf16(t).as_ptr()); }
-        pub unsafe fn close(&mut self) { DestroyWindow(self.h); SEEN = None; }
+        pub unsafe fn close(&mut self) { DestroyWindow(self.h); SEEN.retain(|s| s.0 != self.h); }
+        pub unsafe fn copy(&mut self, t: &str) {
+            if OpenClipboard(self.h) == 0 { return }
+            EmptyClipboard();
+            let wide = utf16(&t.replace("\r", "").replace('\n', "\r\n"));
+            let mem = GlobalAlloc(2, wide.len() * 2);
+            if mem != 0 {
+                let p = GlobalLock(mem);
+                if !p.is_null() {
+                    core::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+                    GlobalUnlock(mem);
+                    SetClipboardData(13, mem);
+                }
+            }
+            CloseClipboard();
+        }
+        pub unsafe fn paste(&mut self) -> String {
+            if OpenClipboard(self.h) == 0 { return String::new() }
+            let mut out = String::new();
+            let mem = GetClipboardData(13);
+            if mem != 0 {
+                let p = GlobalLock(mem);
+                if !p.is_null() {
+                    let units = core::slice::from_raw_parts(p, GlobalSize(mem) / 2);
+                    let end = units.iter().position(|u| *u == 0).unwrap_or(units.len());
+                    out = String::from_utf16_lossy(&units[..end]).replace('\r', "");
+                    GlobalUnlock(mem);
+                }
+            }
+            CloseClipboard();
+            out
+        }
         pub unsafe fn resizable(&mut self, on: bool, _w: i64, _h: i64) {
             // Visible, with a title bar, close and minimize; plus a sizing border and maximize when on.
             SetWindowLongPtrW(self.h, -16, if on { 0x10cf0000 } else { 0x10ca0000 });
@@ -1444,7 +1878,8 @@ mod backend {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            if let Some(seen) = SEEN.as_mut() {
+            if let Some((_, seen)) = SEEN.iter_mut().find(|s| s.0 == self.h) {
+                i.events.append(&mut seen.events);
                 i.mouse = seen.mouse;
                 i.down = seen.down;
                 i.clicked = core::mem::take(&mut seen.clicked);
