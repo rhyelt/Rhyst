@@ -53,12 +53,18 @@ Enable with `use: name.rhl`. `standard` is always on.
 - `list`: sort reverse range pop keys values has
 - `storage`: files and folders. Each gives a fail value if it can't be done.
   - files: read, write (replaces), append, lines, exists, create_file (never replaces), delete_file
-  - folders: create_folder (with any missing parents), delete_folder (empty only; `delete_folder: path, true` deletes
+  - folders: list_folder (the names inside, sorted), create_folder (with any missing parents), delete_folder (empty only; `delete_folder: path, true` deletes
     everything inside, without following links)
 - `file`: append exists remove lines (older, all but `remove` are also in `storage`)
 - `time`: now clock sleep
 - `random`: random pick
-- `system`: args env exit
+- `system`: args env exit run_command
+  - `r= run_command: "git", "status"` runs a program and waits for it. No shell is involved: each parameter is one
+    argument. Gives `r.code`, `r.output` and `r.error`, or a fail value if the program can't be started.
+- `http`: get post
+  - `r= get: url` and `r= post: url, body` give `r.status` and `r.body`, or a fail value if the server can't be reached.
+    A list, map or record body is sent as JSON; a third parameter sets the content type. Redirects are followed.
+  - HTTPS uses `curl` on Linux (it must be installed) and WinHTTP on Windows.
 - `json`: to_json parse_json
 
 `use: mine.rhl` loads your own file from the same folder.

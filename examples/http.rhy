@@ -1,0 +1,6 @@
+use: console.rhl
+use: http.rhl
+
+r= get: "https://example.com"
+print: r.status
+print: r.body

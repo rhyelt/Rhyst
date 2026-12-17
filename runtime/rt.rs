@@ -987,9 +987,9 @@ unsafe fn is_folder(p: &str) -> bool {
 }
 /// Names inside a folder. None if it can't be read or is a link to somewhere else.
 #[cfg(not(windows))]
-unsafe fn entries(p: &str) -> Option<Vec<String>> {
+unsafe fn entries(p: &str, follow: bool) -> Option<Vec<String>> {
     let z = String::from(p) + "\0";
-    let fd = sys(2, z.as_ptr() as usize, 0o600000, 0, 0, 0, 0); // O_DIRECTORY | O_NOFOLLOW
+    let fd = sys(2, z.as_ptr() as usize, if follow { 0o200000 } else { 0o600000 }, 0, 0, 0, 0); // O_DIRECTORY, O_NOFOLLOW
     if fd < 0 { return None }
     let mut names = Vec::new();
     let mut buf = [0u8; 4096];
@@ -1025,7 +1025,7 @@ unsafe fn remove_folder(p: &str) -> bool {
 }
 /// Links inside the folder are deleted, never followed.
 unsafe fn remove_tree(p: &str) -> bool {
-    let Some(names) = entries(p) else { return false };
+    let Some(names) = entries(p, false) else { return false };
     for n in names {
         let child = format!("{}/{}", p, n);
         if !unlink_entry(&child) && !remove_tree(&child) { return false }
@@ -1063,6 +1063,149 @@ unsafe fn delete_folder(c: &mut Ctx, a: &[V]) -> V {
     if ok { TRUE }
     else if all { c.fail(&format!("can't delete folder {}", given)) }
     else { c.fail(&format!("can't delete folder {}: it must exist and be empty (add , true to delete what is inside)", given)) }
+}
+unsafe fn list_folder(c: &mut Ctx, p: V) -> V {
+    let Some(mut names) = entries(st(c, p), true) else { return c.fail(&format!("can't list {}: it is not a folder that can be read", s(p))) };
+    names.sort_unstable();
+    let l = c.list(&[]);
+    for n in names { let v = c.str(&n); c.push(l, v) }
+    l
+}
+
+// ---- other programs, and http ----
+#[cfg(windows)]
+use win::{http, run_process};
+#[cfg(not(windows))]
+unsafe fn environment(key: &str) -> Option<String> {
+    let mut i = *(ARGV as *const usize) + 2;
+    loop {
+        let p = *(ARGV as *const usize).add(i) as *const u8;
+        if p.is_null() { return None }
+        let e = String::from_utf8_lossy(core::slice::from_raw_parts(p, strlen(p))).into_owned();
+        if let Some((k, v)) = e.split_once('=') { if k == key { return Some(v.to_string()) } }
+        i += 1;
+    }
+}
+#[cfg(not(windows))]
+unsafe fn memfd(content: &[u8]) -> usize {
+    let fd = sys(319, b"rhyst\0".as_ptr() as usize, 1, 0, 0, 0, 0);
+    if fd < 0 { die("can't create a temporary file") }
+    out(fd as usize, content);
+    sys(8, fd as usize, 0, 0, 0, 0, 0);
+    fd as usize
+}
+/// Runs a program to completion, without a shell. Gives its exit code, stdout and stderr.
+/// Output goes to in-memory files, so neither stream can fill up and block the program.
+#[cfg(not(windows))]
+unsafe fn run_process(args: &[String], input: Option<&[u8]>) -> Result<(i64, Vec<u8>, Vec<u8>), String> {
+    let name = &args[0];
+    let runnable = |p: &str| {
+        let z = String::from(p) + "\0";
+        sys(21, z.as_ptr() as usize, 1, 0, 0, 0, 0) == 0 && !is_folder(p)
+    };
+    let found = if name.contains('/') { Some(name.clone()).filter(|p| runnable(p)) } else if name.is_empty() { None } else {
+        let path = environment("PATH").unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".to_string());
+        path.split(':').map(|d| format!("{}/{}", if d.is_empty() { "." } else { d }, name)).find(|p| runnable(p))
+    };
+    let Some(found) = found else { return Err(format!("can't find a program called {}", name)) };
+    // Everything is prepared before forking: the child only makes system calls.
+    let program = found + "\0";
+    let owned: Vec<String> = args.iter().map(|a| a.clone() + "\0").collect();
+    let mut argv: Vec<usize> = owned.iter().map(|a| a.as_ptr() as usize).collect();
+    argv.push(0);
+    let envp = (ARGV as *const usize).add(*(ARGV as *const usize) + 2);
+    let (o, e) = (memfd(b""), memfd(b""));
+    let i = input.map(|b| memfd(b));
+    let pid = sys(57, 0, 0, 0, 0, 0, 0);
+    if pid == 0 {
+        if let Some(i) = i { sys(33, i, 0, 0, 0, 0, 0); }
+        sys(33, o, 1, 0, 0, 0, 0);
+        sys(33, e, 2, 0, 0, 0, 0);
+        sys(59, program.as_ptr() as usize, argv.as_ptr() as usize, envp as usize, 0, 0, 0);
+        sys(231, 127, 0, 0, 0, 0, 0);
+    }
+    let mut status = 0u32;
+    let mut waited = pid;
+    if pid > 0 {
+        loop {
+            waited = sys(61, pid as usize, &mut status as *mut _ as usize, 0, 0, 0, 0);
+            if waited != -4 { break }
+        }
+    }
+    let take = |fd: usize| {
+        sys(8, fd, 0, 0, 0, 0, 0);
+        let d = read_fd(fd);
+        sys(3, fd, 0, 0, 0, 0, 0);
+        d
+    };
+    let result = (take(o), take(e));
+    if let Some(i) = i { sys(3, i, 0, 0, 0, 0, 0); }
+    if pid < 0 || waited < 0 { return Err(format!("can't run {}", name)) }
+    let code = if status & 0x7f == 0 { (status >> 8 & 0xff) as i64 } else { 128 + (status & 0x7f) as i64 };
+    Ok((code, result.0, result.1))
+}
+/// On Linux requests go through curl, which brings TLS and the system's certificates.
+#[cfg(not(windows))]
+unsafe fn http(url: &str, post: Option<(&str, &[u8])>) -> Result<(i64, Vec<u8>), String> {
+    let mut args: Vec<String> = ["curl", "-q", "-sS", "-g", "-L", "--max-time", "30", "--proto", "=http,https", "--proto-redir", "=http,https", "-w", "\n%{http_code}"].iter().map(|x| x.to_string()).collect();
+    if let Some((kind, _)) = post {
+        args.extend(["--data-binary", "@-", "-H", "Expect:", "-H"].iter().map(|x| x.to_string()));
+        args.push(format!("Content-Type: {}", kind));
+    }
+    args.push("--url".to_string());
+    args.push(url.to_string());
+    let (code, mut body, err) = run_process(&args, Some(post.map_or(&b""[..], |p| p.1)))
+        .map_err(|_| "http needs curl to be installed".to_string())?;
+    if code != 0 {
+        let why = String::from_utf8_lossy(&err);
+        return Err(format!("can't reach {}: {}", url, why.trim()));
+    }
+    let at = body.iter().rposition(|b| *b == b'\n').unwrap_or(0);
+    let status = core::str::from_utf8(&body[at..]).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    body.truncate(at);
+    Ok((status, body))
+}
+unsafe fn command(c: &mut Ctx, a: &[V]) -> V {
+    let args: Vec<String> = a.iter().map(|v| text(*v)).collect();
+    if args.iter().any(|x| x.contains('\0')) { return c.fail("a command can't contain a zero character") }
+    match run_process(&args, None) {
+        Err(e) => c.fail(&e),
+        Ok((code, o, e)) => {
+            let m = c.map();
+            let (k, v) = (c.str("code"), int(code)); c.put(m, k, v);
+            let k = c.str("output"); let v = c.str(&String::from_utf8_lossy(&o)); c.put(m, k, v);
+            let k = c.str("error"); let v = c.str(&String::from_utf8_lossy(&e)); c.put(m, k, v);
+            m
+        }
+    }
+}
+unsafe fn request(c: &mut Ctx, a: &[V], posting: bool) -> V {
+    let url = st(c, a[0]);
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) || url.chars().any(|ch| ch <= ' ') {
+        return c.fail(&format!("'{}' is not a web address. It starts with http:// or https:// and has no spaces", url));
+    }
+    let mut body = String::new();
+    let mut kind_of = "text/plain; charset=utf-8";
+    if posting {
+        if matches!(kind(a[1]), LIST | MAP | REC) {
+            to_json(a[1], &mut body);
+            kind_of = "application/json";
+        } else { body = text(a[1]) }
+        if let Some(t) = a.get(2) {
+            kind_of = st(c, *t);
+            if kind_of.contains(|ch| ch == '\r' || ch == '\n' || ch == '\0') { return c.fail("a content type has to fit on one line") }
+        }
+    }
+    match http(url, if posting { Some((kind_of, body.as_bytes())) } else { None }) {
+        Err(e) => c.fail(&e),
+        Ok((status, data)) => {
+            let m = c.map();
+            let (k, v) = (c.str("status"), int(status)); c.put(m, k, v);
+            let k = c.str("body"); let v = c.str(&String::from_utf8_lossy(&data)); c.put(m, k, v);
+            m
+        }
+    }
 }
 const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
 unsafe fn paint(c: &mut Ctx, name: V, v: V, base: usize) -> V {
@@ -1362,6 +1505,10 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         186 => create_file(c, a[0]),
         187 => create_folder(c, a[0]),
         188 => delete_folder(c, &a),
+        189 => list_folder(c, a[0]),
+        244 => command(c, &a),
+        300 => request(c, &a, false),
+        301 => request(c, &a, true),
         185 => {
             let t = read_file(c, a[0]);
             if kind(t) == FAIL { return t }

@@ -1,4 +1,4 @@
-#[cfg(all(windows, target_env = "msvc"))]
+#[cfg(rhyst_nocrt)]
 mod wincrt;
 mod codegen;
 mod lexer;

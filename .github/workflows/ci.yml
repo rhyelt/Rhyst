@@ -1,0 +1,32 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release
+      - run: rustup target add x86_64-pc-windows-msvc
+      - run: scripts/build-windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rhyst-windows
+          path: target/x86_64-pc-windows-msvc/release/rhyst.exe
+  windows:
+    needs: linux
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Some examples write under /tmp.
+      - run: mkdir -p /tmp && cmd //c "if not exist \\tmp mkdir \\tmp"
+        shell: bash
+      - uses: actions/download-artifact@v4
+        with:
+          name: rhyst-windows
+          path: dist
+      - name: Test a native build
+        run: cargo test --release
+        shell: bash
+      - name: Test the cross-compiled rhyst.exe that gets released
+        run: RHYST_BIN="$(cygpath -m "$PWD")/dist/rhyst.exe" cargo test --release
+        shell: bash

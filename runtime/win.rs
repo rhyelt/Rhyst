@@ -38,6 +38,149 @@ extern "system" {
     fn GetModuleFileNameW(module: H, buf: *mut u16, len: u32) -> u32;
     fn CreateThread(sec: *mut c_void, stack: usize, f: unsafe extern "system" fn(usize) -> u32, arg: usize, flags: u32, id: *mut u32) -> H;
     fn WaitForSingleObject(h: H, ms: u32) -> u32;
+    fn GetTempPathW(len: u32, buf: *mut u16) -> u32;
+    fn GetTempFileNameW(dir: *const u16, prefix: *const u16, unique: u32, buf: *mut u16) -> u32;
+    fn CreateProcessW(app: *const u16, line: *mut u16, psec: *mut c_void, tsec: *mut c_void, inherit: i32, flags: u32,
+                      env: *mut c_void, dir: *const u16, startup: *const usize, info: *mut usize) -> i32;
+    fn GetExitCodeProcess(h: H, code: *mut u32) -> i32;
+}
+#[link(name = "winhttp", kind = "raw-dylib")]
+extern "system" {
+    fn WinHttpOpen(agent: *const u16, access: u32, proxy: *const u16, bypass: *const u16, flags: u32) -> H;
+    fn WinHttpSetTimeouts(h: H, resolve: i32, connect: i32, send: i32, receive: i32) -> i32;
+    fn WinHttpCrackUrl(url: *const u16, len: u32, flags: u32, parts: *mut UrlParts) -> i32;
+    fn WinHttpConnect(session: H, host: *const u16, port: u16, reserved: u32) -> H;
+    fn WinHttpOpenRequest(conn: H, verb: *const u16, path: *const u16, version: *const u16, referrer: *const u16, accept: *const c_void, flags: u32) -> H;
+    fn WinHttpSendRequest(req: H, headers: *const u16, headers_len: u32, body: *const u8, body_len: u32, total: u32, context: usize) -> i32;
+    fn WinHttpReceiveResponse(req: H, reserved: *mut c_void) -> i32;
+    fn WinHttpQueryHeaders(req: H, what: u32, name: *const u16, buf: *mut u32, len: *mut u32, index: *mut u32) -> i32;
+    fn WinHttpReadData(req: H, buf: *mut u8, len: u32, read: *mut u32) -> i32;
+    fn WinHttpCloseHandle(h: H) -> i32;
+}
+#[repr(C)]
+struct UrlParts {
+    size: u32, scheme: *const u16, scheme_len: u32, kind: i32,
+    host: *const u16, host_len: u32, port: u16,
+    user: *const u16, user_len: u32, password: *const u16, password_len: u32,
+    path: *const u16, path_len: u32, extra: *const u16, extra_len: u32,
+}
+fn utf16(t: &str) -> Vec<u16> { t.encode_utf16().chain([0]).collect() }
+
+/// One argument, quoted the way Windows programs take their command line apart.
+fn quote(arg: &str, line: &mut String) {
+    if !arg.is_empty() && !arg.contains(|c| matches!(c, ' ' | '\t' | '\n' | '"')) { return line.push_str(arg) }
+    line.push('"');
+    let mut slashes = 0;
+    for ch in arg.chars() {
+        if ch == '"' {
+            for _ in 0..slashes + 1 { line.push('\\') }
+        }
+        slashes = if ch == '\\' { slashes + 1 } else { 0 };
+        line.push(ch);
+    }
+    for _ in 0..slashes { line.push('\\') }
+    line.push('"');
+}
+unsafe fn scratch_file() -> H {
+    let mut dir = [0u16; 300];
+    let mut name = [0u16; 300];
+    GetTempPathW(300, dir.as_mut_ptr());
+    if GetTempFileNameW(dir.as_ptr(), utf16("rhy").as_ptr(), 0, name.as_mut_ptr()) == 0 { return -1 }
+    let mut inheritable = [24usize, 0, 1];
+    CreateFileW(name.as_ptr(), 0xC000_0000, 7, inheritable.as_mut_ptr() as *mut c_void, 2, 0x0400_0100, 0)
+}
+unsafe fn take(h: H) -> Vec<u8> {
+    SetFilePointerEx(h, 0, core::ptr::null_mut(), 0);
+    let mut all = Vec::new();
+    let mut buf = [0u8; 8192];
+    let mut n = 0u32;
+    while ReadFile(h, buf.as_mut_ptr(), 8192, &mut n, core::ptr::null_mut()) != 0 && n > 0 {
+        all.extend_from_slice(&buf[..n as usize]);
+    }
+    CloseHandle(h);
+    all
+}
+/// Runs a program to completion, without a shell. Gives its exit code, stdout and stderr.
+pub unsafe fn run_process(args: &[String], _input: Option<&[u8]>) -> Result<(i64, Vec<u8>, Vec<u8>), String> {
+    let name = &args[0];
+    // Batch files are run by cmd.exe, which would interpret characters in the arguments as commands.
+    let plain = name.trim_end_matches(|c| c == '.' || c == ' ').to_ascii_lowercase();
+    if plain.ends_with(".bat") || plain.ends_with(".cmd") {
+        return Err(format!("{} is a batch file, and arguments can't be passed to those safely", name));
+    }
+    if name.is_empty() || name.contains('"') { return Err(format!("can't find a program called {}", name)) }
+    let mut line = format!("\"{}\"", name.replace('/', "\\"));
+    for a in &args[1..] { line.push(' '); quote(a, &mut line) }
+    let mut line = utf16(&line);
+    let (o, e) = (scratch_file(), scratch_file());
+    if o == -1 || e == -1 { return Err("can't create a temporary file".to_string()) }
+    let mut startup = [0usize; 13];
+    startup[0] = 104;
+    startup[7] = 0x100 << 32; // use the three handles below
+    startup[10] = GetStdHandle(-10i32 as u32) as usize;
+    startup[11] = o as usize;
+    startup[12] = e as usize;
+    let mut info = [0usize; 3];
+    let null = core::ptr::null_mut();
+    if CreateProcessW(core::ptr::null(), line.as_mut_ptr(), null, null, 1, 0, null, core::ptr::null(), startup.as_ptr(), info.as_mut_ptr()) == 0 {
+        CloseHandle(o); CloseHandle(e);
+        return Err(format!("can't find a program called {}", name));
+    }
+    let process = info[0] as H;
+    WaitForSingleObject(process, u32::MAX);
+    let mut code = 0u32;
+    GetExitCodeProcess(process, &mut code);
+    CloseHandle(process);
+    CloseHandle(info[1] as H);
+    Ok((code as i32 as i64, take(o), take(e)))
+}
+/// Requests go through WinHTTP, which brings TLS and the system's certificates.
+pub unsafe fn http(url: &str, post: Option<(&str, &[u8])>) -> Result<(i64, Vec<u8>), String> {
+    let no = |what: &str| format!("can't reach {}: {}", url, what);
+    let wide_url = utf16(url);
+    let mut u: UrlParts = core::mem::zeroed();
+    u.size = core::mem::size_of::<UrlParts>() as u32;
+    u.scheme_len = 1; u.host_len = 1; u.path_len = 1; u.extra_len = 1;
+    if WinHttpCrackUrl(wide_url.as_ptr(), 0, 0, &mut u) == 0 || u.host.is_null() { return Err(no("the address is not valid")) }
+    let mut host: Vec<u16> = core::slice::from_raw_parts(u.host, u.host_len as usize).to_vec();
+    host.push(0);
+    let mut path: Vec<u16> = Vec::new();
+    if !u.path.is_null() { path.extend_from_slice(core::slice::from_raw_parts(u.path, u.path_len as usize)) }
+    if path.is_empty() { path.push('/' as u16) }
+    if !u.extra.is_null() {
+        path.extend(core::slice::from_raw_parts(u.extra, u.extra_len as usize).iter().take_while(|c| **c != '#' as u16));
+    }
+    path.push(0);
+    let none = core::ptr::null();
+    let session = WinHttpOpen(utf16("rhyst").as_ptr(), 0, none, none, 0);
+    if session == 0 { return Err(no("WinHTTP is not available")) }
+    WinHttpSetTimeouts(session, 30000, 30000, 30000, 30000);
+    let conn = WinHttpConnect(session, host.as_ptr(), u.port, 0);
+    let verb = utf16(if post.is_some() { "POST" } else { "GET" });
+    let req = if conn == 0 { 0 } else {
+        WinHttpOpenRequest(conn, verb.as_ptr(), path.as_ptr(), none, none, core::ptr::null(), if u.kind == 2 { 0x80_0000 } else { 0 })
+    };
+    let headers = post.map(|p| utf16(&format!("Content-Type: {}", p.0)));
+    let body = post.map_or(&b""[..], |p| p.1);
+    let ok = req != 0
+        && WinHttpSendRequest(req, headers.as_ref().map_or(none, |h| h.as_ptr()), if headers.is_some() { u32::MAX } else { 0 },
+                              body.as_ptr(), body.len() as u32, body.len() as u32, 0) != 0
+        && WinHttpReceiveResponse(req, core::ptr::null_mut()) != 0;
+    let mut result = Err(no("the request failed or timed out"));
+    if ok {
+        let (mut status, mut len) = (0u32, 4u32);
+        WinHttpQueryHeaders(req, 0x2000_0013, none, &mut status, &mut len, core::ptr::null_mut());
+        let mut data = Vec::new();
+        let mut buf = [0u8; 8192];
+        let mut n = 0u32;
+        result = loop {
+            if WinHttpReadData(req, buf.as_mut_ptr(), 8192, &mut n) == 0 { break Err(no("the connection was cut off")) }
+            if n == 0 { break Ok((status as i64, data)) }
+            data.extend_from_slice(&buf[..n as usize]);
+        };
+    }
+    for h in [req, conn, session] { if h != 0 { WinHttpCloseHandle(h); } }
+    result
 }
 #[link(name = "api-ms-win-core-synch-l1-2-0", kind = "raw-dylib")]
 extern "system" {
@@ -78,9 +221,9 @@ pub unsafe fn is_folder(p: &str) -> bool {
     a != u32::MAX && a & 0x10 != 0
 }
 /// Names inside a folder. None if it can't be read or is a link to somewhere else.
-pub unsafe fn entries(p: &str) -> Option<Vec<String>> {
+pub unsafe fn entries(p: &str, follow: bool) -> Option<Vec<String>> {
     let a = attributes(p);
-    if a == u32::MAX || a & 0x10 == 0 || a & 0x400 != 0 { return None }
+    if a == u32::MAX || a & 0x10 == 0 || (!follow && a & 0x400 != 0) { return None }
     let z: Vec<u16> = p.encode_utf16().chain("/*".encode_utf16()).chain([0]).collect();
     let mut data = [0u32; 148];
     let h = FindFirstFileW(z.as_ptr(), data.as_mut_ptr());

@@ -1,7 +1,12 @@
 use std::{fs, process::Command};
 
+/// The compiler under test. RHYST_BIN points it at another build, such as a release binary.
+fn rhyst() -> String {
+    std::env::var("RHYST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_rhyst").to_string())
+}
+
 fn run(path: &str) -> (bool, String, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_rhyst")).args(["run", path]).output().unwrap();
+    let o = Command::new(rhyst()).args(["run", path]).output().unwrap();
     (o.status.success(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
 }
 
@@ -159,7 +164,7 @@ fn build_never_overwrites_the_source() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("keep.rhy"), "x= 1").unwrap();
     for out in ["keep.rhy", "./keep.rhy"] {
-        let status = std::process::Command::new(env!("CARGO_BIN_EXE_rhyst")).current_dir(&dir).args(["build", "keep.rhy", "-o", out]).output().unwrap();
+        let status = std::process::Command::new(rhyst()).current_dir(&dir).args(["build", "keep.rhy", "-o", out]).output().unwrap();
         assert!(!status.status.success());
         assert_eq!(fs::read_to_string(dir.join("keep.rhy")).unwrap(), "x= 1");
     }
@@ -193,5 +198,109 @@ fn storage_library() {
     assert_eq!(go("print:; delete_folder: d, true"), "true\n");
     assert!(!inside.exists());
     assert_eq!(fs::read_to_string(outside.join("precious.txt")).unwrap(), "keep");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+fn scratch(name: &str) -> (std::path::PathBuf, String) {
+    let dir = std::env::temp_dir().join(format!("rhyst-{}-{name}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let text = dir.display().to_string().replace('\\', "/");
+    (dir, text)
+}
+
+#[test]
+fn list_folder() {
+    let (dir, d) = scratch("list");
+    fs::create_dir_all(dir.join("in/sub")).unwrap();
+    fs::write(dir.join("in/b.txt"), "").unwrap();
+    fs::write(dir.join("in/a.txt"), "").unwrap();
+    let path = dir.join("t.rhy");
+    fs::write(&path, format!("use: console.rhl\nuse: storage.rhl\nprint:; list_folder: \"{d}/in\"\nprint:; list_folder: \"{d}/in/sub\"\nprint:; list_folder: \"{d}/nope\"")).unwrap();
+    let (ok, out, err) = run(path.to_str().unwrap());
+    assert!(ok, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(&lines[..2], [r#"["a.txt", "b.txt", "sub"]"#, "[]"]);
+    assert!(lines[2].contains("can't list"), "{out}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn run_command() {
+    let (dir, d) = scratch("command");
+    // The program being run is itself a Rhyst program, so the test is the same on every system.
+    fs::write(dir.join("child.rhy"), "use: console.rhl\nuse: system.rhl\nprint:; args:\nerror: \"to stderr\"\nexit: 7").unwrap();
+    let exe = format!("{d}/child{}", if cfg!(windows) { ".exe" } else { "" });
+    let built = Command::new(rhyst()).args(["build", &format!("{d}/child.rhy"), "-o", &exe]).output().unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let path = dir.join("t.rhy");
+    fs::write(&path, format!(r#"use: console.rhl
+use: system.rhl
+r= run_command: "{exe}", "plain", "two words", "a & b; $HOME", "say \"hi\"", "", 42
+print: r.code
+put: r.output
+put: r.error
+print:; run_command: "rhyst-no-such-program""#)).unwrap();
+    let (ok, out, err) = run(path.to_str().unwrap());
+    assert!(ok, "{err}");
+    let out = out.replace('\r', "");
+    assert!(out.starts_with("7\n[\"plain\", \"two words\", \"a & b; $HOME\", "), "{out}");
+    assert!(out.contains(r#"hi"#) && out.contains(r#""42"]"#), "{out}");
+    assert!(out.contains("to stderr\n"), "{out}");
+    assert!(out.contains("can't find a program called rhyst-no-such-program"), "{out}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn http_get_and_post() {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in server.incoming().take(4) {
+            let mut stream = stream.unwrap();
+            let (mut got, mut buf) = (Vec::new(), [0u8; 2048]);
+            let request = loop {
+                let n = stream.read(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                let t = String::from_utf8_lossy(&got).into_owned();
+                if let Some((head, body)) = t.split_once("\r\n\r\n") {
+                    let head = head.to_ascii_lowercase();
+                    let want = head.lines().find_map(|l| l.strip_prefix("content-length:")).map_or(0, |x| x.trim().parse::<usize>().unwrap());
+                    if body.len() >= want || n == 0 { break t }
+                }
+                if n == 0 { break t }
+            };
+            let (head, body) = request.split_once("\r\n\r\n").unwrap_or((&request, ""));
+            let kind = head.lines().find(|l| l.to_ascii_lowercase().starts_with("content-type:")).map_or("-", |l| l.split_once(':').unwrap().1.trim());
+            let first = head.lines().next().unwrap_or("");
+            let (status, reply) = if first.contains("/missing") {
+                ("404 Not Found", "nothing here".to_string())
+            } else if first.starts_with("POST") {
+                ("201 Created", format!("{kind} {body}"))
+            } else {
+                ("200 OK", "line one\nline two".to_string())
+            };
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+        }
+    });
+    let (dir, _) = scratch("http");
+    let path = dir.join("t.rhy");
+    let base = format!("http://127.0.0.1:{port}");
+    fs::write(&path, format!(r#"use: console.rhl
+use: http.rhl
+a= get: "{base}/"
+print: a.status, a.body
+b= get: "{base}/missing"
+print: b.status, b.body
+c= post: "{base}/", {{name: "rhyst"}}
+print: c.status, c.body
+e= post: "{base}/", "x=1", "application/x-www-form-urlencoded"
+print: e.status, e.body
+print:; get: "file:///etc/passwd""#)).unwrap();
+    let (ok, out, err) = run(path.to_str().unwrap());
+    assert!(ok, "{err}");
+    let expected = "200, line one\nline two\n404, nothing here\n201, application/json {\"name\":\"rhyst\"}\n201, application/x-www-form-urlencoded x=1\n";
+    assert!(out.starts_with(expected), "{out}");
+    assert!(out.contains("is not a web address"), "{out}");
     fs::remove_dir_all(&dir).unwrap();
 }

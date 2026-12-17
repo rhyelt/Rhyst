@@ -32,11 +32,12 @@ const BUILTINS: &[(&str, &str, u32, usize, usize)] = &[
     ("append", "file|storage", 182, 2, 2), ("exists", "file|storage", 183, 1, 1), ("remove", "file", 184, 1, 1),
     ("lines", "file|storage", 185, 1, 1),
     ("create_file", "storage", 186, 1, 1), ("create_folder", "storage", 187, 1, 1),
-    ("delete_file", "storage", 184, 1, 1), ("delete_folder", "storage", 188, 1, 2),
+    ("delete_file", "storage", 184, 1, 1), ("delete_folder", "storage", 188, 1, 2), ("list_folder", "storage", 189, 1, 1),
     ("now", "time", 200, 0, 0), ("clock", "time", 201, 0, 0), ("sleep", "time", 202, 1, 1),
     ("random", "random", 220, 2, 2), ("pick", "random", 221, 1, 1),
     ("args", "system", 240, 0, 0), ("env", "system", 241, 1, 1),
-    ("exit", "system", 243, 1, 1),
+    ("exit", "system", 243, 1, 1), ("run_command", "system", 244, 1, 255),
+    ("get", "http", 300, 1, 1), ("post", "http", 301, 2, 3),
     ("print", "console", 100, 0, 255), ("input", "console", 242, 0, 1),
     ("put", "console", 280, 0, 255), ("error", "console", 281, 0, 255),
     ("color", "console", 282, 2, 2), ("background", "console", 283, 2, 2),
@@ -48,7 +49,7 @@ const BUILTINS: &[(&str, &str, u32, usize, usize)] = &[
     ("secret", "console", 296, 0, 1), ("confirm", "console", 297, 1, 1), ("rule", "console", 298, 0, 1),
     ("to_json", "json", 260, 1, 1), ("parse_json", "json", 261, 1, 1),
 ];
-pub const LIBS: &[&str] = &["standard", "console", "math", "text", "list", "file", "storage", "time", "random", "system", "json"];
+pub const LIBS: &[&str] = &["standard", "console", "math", "text", "list", "file", "storage", "time", "random", "system", "http", "json"];
 
 #[derive(Clone, Copy)]
 enum Slot {
