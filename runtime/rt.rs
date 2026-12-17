@@ -1803,7 +1803,7 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         150 => code_of(c, a[0]),
         151 => char_of(c, a[0]),
         310..=318 => bytes_op(c, op, &a),
-        400..=429 => gui::op(c, op, &a),
+        400..=452 => gui::op(c, op, &a),
         320..=325 => bits_op(c, op, &a),
         244 => command(c, &a),
         300 => request(c, &a, false),

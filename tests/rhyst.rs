@@ -457,3 +457,66 @@ fn gui_real_window() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).replace('\r', ""), "true\nfalse\n", "{}", String::from_utf8_lossy(&out.stderr));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Layout, the newer widgets, scroll areas and PNG pictures, checked without a window on screen.
+#[test]
+fn gui_layout_and_widgets() {
+    if under_wine() {
+        return;
+    }
+    let (dir, d) = scratch("layout");
+    let src = dir.join("t.rhy");
+    // A 2x1 PNG: one red pixel, one blue.
+    let png: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 1, 8, 2, 0, 0, 0, 123, 64, 232, 221,
+        0, 0, 0, 18, 73, 68, 65, 84, 120, 1, 1, 7, 0, 248, 255, 0, 255, 0, 0, 0, 0, 255, 7, 249, 1, 255, 0, 0, 0, 0,
+        0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    fs::write(dir.join("two.png"), png).unwrap();
+    fs::write(dir.join("bad.png"), &png[..45]).unwrap();
+    let run = |code: &str| {
+        fs::write(&src, format!("use: console.rhl\nuse: gui.rhl\nwindow: \"t\", 300, 300\n{code}\n")).unwrap();
+        Command::new(rhyst()).arg("run").arg(&src).env("RHYST_GUI", "headless").output().unwrap()
+    };
+    let out = run(&format!(r##"fill: "white"
+theme: {{gap: 10, border_width: 0, background: "#ff0000", accent: "#00ff00"}}
+column: 10, 10, 100
+a= button: "one"
+b= button: "two"
+row:
+c= progress: 100
+end_layout:
+end_layout:
+theme:
+print: a, b
+print:; switch: 200, 200, "", true | , radio: 200, 230, "", "x", "y"
+print:; dropdown: 150, 100, 100, ["p", "q"], "q" | , tabs: 150, 150, 100, ["m", "n"], "n"
+print:; textarea: 150, 20, 100, 60, "hi" | , link: 250, 280, "go"
+scroll_area: 10, 200, 50, 40
+rect: 10, 200, 50, 500, "#0000ff"
+end_scroll:
+image: 120, 280, "{d}/two.png", 20, 10
+print:; image: 0, 0, "{d}/bad.png"
+print:; animate: "k", 7, 1000 | , every: 1000000 | , ask: "sure?"
+screenshot: "{d}/a.bmp""##));
+    let text = String::from_utf8_lossy(&out.stdout).replace('\r', "");
+    assert_eq!(text, format!("false, false\ntrue, y\nq, n\nhi, false\nfail: {d}/bad.png is not a picture that can be shown. Use a .png (not interlaced) or an uncompressed .bmp\n7, false, false\n"), "{}", String::from_utf8_lossy(&out.stderr));
+    let a = fs::read(dir.join("a.bmp")).unwrap();
+    let at = |x: usize, y: usize| &a[54 + (y * 300 + x) * 4..][..3];
+    assert_eq!(at(12, 12), [0, 0, 255], "first button fills the column");
+    assert_eq!(at(105, 12), [0, 0, 255], "as wide as the column");
+    assert_eq!(at(12, 47), [255, 255, 255], "gap between buttons");
+    assert_eq!(at(12, 54), [0, 0, 255], "second button below the first");
+    assert_eq!(at(20, 100), [0, 255, 0], "progress bar in a nested row");
+    assert_eq!(at(20, 220), [255, 0, 0], "scroll area content");
+    assert_eq!(at(20, 260), [255, 255, 255], "scroll area clips");
+    assert_eq!(at(123, 285), [0, 0, 255], "png, red half scaled");
+    assert_eq!(at(137, 285), [255, 0, 0], "png, blue half scaled");
+
+    for (code, wanted) in [("button: \"x\"", "start a column: or a row: first"), ("end_layout:", "no row: or column: to end"), ("end_scroll:", "no scroll_area: to end"), ("button: 1, 2", "button: takes x, y, width, height, text"), ("dropdown: 0, 0, 90, 5, \"a\"", "the choices are a list")] {
+        let out = run(code);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success() && err.contains(wanted), "{code}: {err}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}

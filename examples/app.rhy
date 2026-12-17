@@ -1,0 +1,73 @@
+// A small app: layout, tabs, widgets, scrolling, animation and dialogs. //
+use: gui.rhl
+
+window: "Rhyst app", 720, 520
+resizable:
+tab= "Controls"
+name= ""
+notes= "Type here.\nEnter makes a new line."
+size= "Medium"
+color= "purple"
+volume= 40
+wifi= true
+dark= false
+clicks= 0
+
+while:; window_open: |;
+theme: "light";
+paper= "#f3f4f6";
+if: dark; theme: "dark"; paper= "#181818"; end:
+theme: {radius: 10, accent: color};
+fill: paper;
+
+column:; 24, 20, window_width: | - 48 |;
+label: "Rhyst app";
+tab= tabs: ["Controls", "Text", "List"], tab;
+spacer: 6;
+
+if: tab == "Controls";
+    row: |;
+      column: 300;
+      label: "Accent";
+      color= dropdown: ["purple", "blue", "green", "orange", "pink"], color;
+      label: "Size";
+      size= radio: "Small", "Small", size;
+      size= radio: "Medium", "Medium", size;
+      size= radio: "Large", "Large", size;
+      wifi= switch: "Wi-Fi", wifi;
+      dark= switch: "Dark mode", dark;
+      end_layout: |;
+      spacer: 30;
+      column: 300;
+      label:; "Volume " & volume |;
+      volume= slider: volume, 0, 100;
+      progress:; animate: "volume", volume, 400 | |;
+      if:; button: "Click me" | ; clicks= clicks + 1; end:;
+      tooltip: "Adds one to the counter";
+      label:; "Clicked " & clicks & " times" |;
+      if:; button: "Reset" | ; if:; ask: "Set the counter back to zero?" | ; clicks= 0; end:; end:;
+      if:; link: "About" | ; alert: "Made with Rhyst and gui.rhl."; end:;
+      end_layout: |;
+    end_layout: |;
+end:
+
+if: tab == "Text";
+    label: "Name";
+    name= textbox: name;
+    label: "Notes";
+    notes= textarea: 160, notes;
+    paragraph:; "Hello " & name & "! This paragraph wraps by itself to fit the width of the window, so resize the window and watch the lines change." |;
+end:
+
+if: tab == "List";
+    scroll_area:; 24, 100, window_width: | - 48, window_height: | - 120 |;
+    column:; 24, 100, window_width: | - 64 |;
+    for: i, 1 to 40;
+      if:; button:; "Item " & i | ; alert:; "You picked item " & i |; end:;
+    end:
+    end_layout: |;
+    end_scroll: |;
+end:
+
+end_layout: |;
+frame:

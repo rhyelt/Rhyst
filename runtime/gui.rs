@@ -1,9 +1,12 @@
-// gui.rhl: a window with a software-rendered canvas, drawing, input and a few widgets.
+// gui.rhl: a window with a software-rendered canvas, drawing, input, layout and widgets.
 // Everything is drawn here into a buffer of 0xRRGGBB pixels. The backends at the bottom only
 // open a window, report input and put the buffer on screen.
 use super::*;
+use alloc::collections::BTreeMap;
 #[path = "font.rs"]
 mod font;
+#[path = "png.rs"]
+mod png;
 
 /// How things are drawn. Changed with theme:
 struct Look {
@@ -22,6 +25,8 @@ struct Look {
     track: u32,
     opacity: i64,
     shadow: i64,
+    padding: i64,
+    gap: i64,
 }
 impl Look {
     fn reset(&mut self) {
@@ -29,6 +34,7 @@ impl Look {
         (self.background, self.hover, self.pressed, self.field) = (0xe8e8e8, 0xd6d6d6, 0xbdbdbd, 0xffffff);
         (self.border, self.border_width, self.radius) = (0x757575, 1, 0);
         (self.accent, self.track, self.opacity, self.shadow) = (0x1e88e5, 0xd6d6d6, 100, 0);
+        (self.padding, self.gap) = (16, 10);
     }
     fn width(&mut self, t: &str, size: i64) -> i64 {
         let Some(f) = self.font else { return text_width(t, size) };
@@ -39,16 +45,43 @@ impl Look {
     fn height(&self, size: i64) -> i64 {
         match self.font { None => 7 * scale(size), Some(f) => self.fonts[f].1.height(size.clamp(4, 512)) }
     }
+    fn line_height(&self, size: i64) -> i64 {
+        match self.font { None => 10 * scale(size), Some(_) => self.height(size) }
+    }
+    fn block_height(&self, t: &str, size: i64) -> i64 {
+        self.height(size) + t.matches('\n').count() as i64 * self.line_height(size)
+    }
+    /// Breaks text into lines that fit in `room` pixels, between words where possible.
+    fn wrap(&mut self, t: &str, room: i64) -> String {
+        let size = self.text_size;
+        let mut out = String::new();
+        for (n, para) in t.split('\n').enumerate() {
+            if n > 0 { out.push('\n') }
+            let mut used = 0;
+            for word in para.split_inclusive(' ') {
+                let wide = self.width(word.trim_end(), size);
+                if used > 0 && used + wide > room { out.push('\n'); used = 0 }
+                if wide <= room { out.push_str(word); used += self.width(word, size); continue }
+                for ch in word.chars() {
+                    let cw = self.width(ch.encode_utf8(&mut [0; 4]), size);
+                    if used > 0 && used + cw > room { out.push('\n'); used = 0 }
+                    out.push(ch);
+                    used += cw;
+                }
+            }
+        }
+        out
+    }
 }
 static mut LOOK: Option<Look> = None;
 unsafe fn look() -> &'static mut Look {
     LOOK.get_or_insert_with(|| {
-        let mut l = Look { fonts: Vec::new(), font: None, text_size: 0, text_color: 0, background: 0, hover: 0, pressed: 0, field: 0, border: 0, border_width: 0, radius: 0, accent: 0, track: 0, opacity: 0, shadow: 0 };
+        let mut l = Look { fonts: Vec::new(), font: None, text_size: 0, text_color: 0, background: 0, hover: 0, pressed: 0, field: 0, border: 0, border_width: 0, radius: 0, accent: 0, track: 0, opacity: 0, shadow: 0, padding: 0, gap: 0 };
         l.reset();
         l
     })
 }
-unsafe fn style(c: &Ctx, a: &[V]) {
+unsafe fn theme(c: &Ctx, a: &[V]) {
     let l = look();
     let Some(&v) = a.first() else { return l.reset() };
     if kind(v) == STR {
@@ -63,7 +96,7 @@ unsafe fn style(c: &Ctx, a: &[V]) {
         }
         return
     }
-    if kind(v) != MAP { wrong(c, v, format!("theme: takes a map like {{radius: 8}} or a theme like \"dark\", got {}", type_name(v))) }
+    if kind(v) != MAP { wrong(c, v, format!("theme: takes a map like {{radius: 8}} or a name like \"dark\", got {}", type_name(v))) }
     for (k, x) in items(w(v, 0)).iter().zip(items(w(v, 1))) {
         let x = *x;
         match text(*k).as_str() {
@@ -89,7 +122,9 @@ unsafe fn style(c: &Ctx, a: &[V]) {
             "track" => l.track = color(c, x),
             "opacity" => l.opacity = num(c, x).clamp(0, 100),
             "shadow" => l.shadow = num(c, x).clamp(0, 128),
-            key => c.err(&format!("theme: has no setting called '{}'. The settings are font, text_size, text_color, background, hover, pressed, field, border, border_width, radius, accent, track, opacity, shadow", key)),
+            "padding" => l.padding = num(c, x).clamp(0, 1024),
+            "gap" => l.gap = num(c, x).clamp(0, 1024),
+            key => c.err(&format!("theme: has no setting called '{}'. The settings are font, text_size, text_color, background, hover, pressed, field, border, border_width, radius, accent, track, opacity, shadow, padding, gap", key)),
         }
     }
 }
@@ -111,18 +146,46 @@ struct Input {
     pressed: Vec<String>,
     typed: String,
     closed: bool,
+    resized: Option<(i64, i64)>,
 }
+/// An open row: or column:
+struct Layout { row: bool, x: i64, y: i64, w: i64, along: i64, across: i64 }
+/// An open scroll_area:
+struct Area { id: (i64, i64), x: i64, y: i64, w: i64, h: i64, clip: [i64; 4], off: (i64, i64), bottom: i64 }
+/// An open dropdown list.
+struct Popup { id: (i64, i64), x: i64, y: i64, w: i64, row: i64, options: Vec<String>, chosen: Option<String> }
+struct Animation { from: i64, to: i64, start: i64 }
+
 struct Gui {
     w: i64,
     h: i64,
     px: Vec<u32>,
+    /// The color of the last fill:, which new space gets when the window grows.
+    paper: u32,
     opacity: i64,
+    /// Added to every coordinate drawn, and the screen rectangle that drawing is limited to.
+    off: (i64, i64),
+    clip: [i64; 4],
+    /// The lowest point drawn to, which is how a scroll area knows how tall its content is.
+    bottom: i64,
     input: Input,
     back: Option<backend::Window>, // None when running headless
     next_frame: i64,
+    opened: i64,
+    last_frame: i64,
+    delta: i64,
     /// The text box that has the keyboard, and the slider being dragged, by position.
     focus: Option<(i64, i64)>,
     drag: Option<(i64, i64)>,
+    layouts: Vec<Layout>,
+    areas: Vec<Area>,
+    scrolls: BTreeMap<(i64, i64), i64>,
+    popup: Option<Popup>,
+    tip: Option<String>,
+    last: [i64; 4],
+    animations: BTreeMap<String, Animation>,
+    timers: BTreeMap<i64, i64>,
+    pictures: BTreeMap<String, png::Picture>,
 }
 static mut GUI: Option<Gui> = None;
 
@@ -138,6 +201,7 @@ unsafe fn num(c: &Ctx, v: V) -> i64 {
     let n = (m + if m < 0 { -p / 2 } else { p / 2 }) / p;
     n.clamp(-1_000_000, 1_000_000) as i64
 }
+unsafe fn truth(v: V) -> bool { !matches!(v, FALSE | NONE | 1) }
 unsafe fn color(c: &Ctx, v: V) -> u32 {
     let t = st(c, v);
     if let Some(hex) = t.strip_prefix('#') {
@@ -158,18 +222,21 @@ impl Gui {
     /// `cover` goes from 0 (nothing) to 256 (solid).
     fn blend(&mut self, x: i64, y: i64, color: u32, cover: u32) {
         let cover = cover * self.opacity as u32 / 100;
-        if x < 0 || y < 0 || x >= self.w || y >= self.h || cover == 0 { return }
+        let (x, y) = (x + self.off.0, y + self.off.1);
+        if x < self.clip[0] || y < self.clip[1] || x >= self.clip[2] || y >= self.clip[3] || cover == 0 { return }
         let p = &mut self.px[(y * self.w + x) as usize];
         if cover >= 256 { *p = color; return }
         let mix = |s: u32| (((color >> s & 255) * cover + (*p >> s & 255) * (256 - cover)) / 256) << s;
         *p = mix(16) | mix(8) | mix(0);
     }
     fn rect(&mut self, x: i64, y: i64, w: i64, h: i64, color: u32) {
-        for row in y.max(0)..(y + h).min(self.h) {
-            let (a, b) = (x.max(0), (x + w).min(self.w));
+        if h > 0 { self.bottom = self.bottom.max(y + h) }
+        let (ox, oy) = self.off;
+        for row in (y + oy).max(self.clip[1])..(y + oy + h).min(self.clip[3]) {
+            let (a, b) = ((x + ox).max(self.clip[0]), (x + ox + w).min(self.clip[2]));
             if a >= b { continue }
             if self.opacity == 100 { self.px[(row * self.w + a) as usize..(row * self.w + b) as usize].fill(color) }
-            else { for col in a..b { self.blend(col, row, color, 256) } }
+            else { for col in a..b { self.blend(col - ox, row - oy, color, 256) } }
         }
     }
     fn rounded(&mut self, x: i64, y: i64, w: i64, h: i64, r: i64, color: u32) {
@@ -211,8 +278,10 @@ impl Gui {
     /// Fills the pixels in a box for which `inside` holds, smoothing edges with 4x4 samples.
     /// `inside` takes coordinates in eighths of a pixel.
     fn shape(&mut self, x0: i64, y0: i64, x1: i64, y1: i64, color: u32, inside: impl Fn(i64, i64) -> bool) {
-        for y in y0.max(0)..=y1.min(self.h - 1) {
-            for x in x0.max(0)..=x1.min(self.w - 1) {
+        if y1 >= y0 { self.bottom = self.bottom.max(y1 + 1) }
+        let (ox, oy) = self.off;
+        for y in y0.max(self.clip[1] - oy)..=y1.min(self.clip[3] - oy - 1) {
+            for x in x0.max(self.clip[0] - ox)..=x1.min(self.clip[2] - ox - 1) {
                 let mut n = 0;
                 for sy in 0..4 {
                     for sx in 0..4 {
@@ -252,6 +321,7 @@ impl Gui {
         });
     }
     fn text(&mut self, l: &mut Look, x: i64, y: i64, t: &str, color: u32, size: i64) {
+        self.bottom = self.bottom.max(y + l.block_height(t, size));
         if let Some(f) = l.font {
             let f = &mut l.fonts[f].1;
             let size = size.clamp(4, 512);
@@ -287,7 +357,165 @@ impl Gui {
     }
     fn over(&self, x: i64, y: i64, w: i64, h: i64) -> bool {
         let (mx, my) = self.input.mouse;
+        if mx < self.clip[0] || my < self.clip[1] || mx >= self.clip[2] || my >= self.clip[3] { return false }
+        let (mx, my) = (mx - self.off.0, my - self.off.1);
         mx >= x && my >= y && mx < x + w && my < y + h
+    }
+    fn take_click(&mut self, x: i64, y: i64, w: i64, h: i64) -> bool {
+        let hit = self.input.clicked[0] && self.over(x, y, w, h);
+        if hit { self.input.clicked[0] = false }
+        hit
+    }
+    /// Where the next widget goes in the open row: or column:, given the size it would like.
+    /// In a column, a widget that `stretches` is as wide as the column.
+    fn slot(&mut self, c: &Ctx, l: &Look, w: i64, h: i64, stretches: bool) -> [i64; 4] {
+        let Some(lay) = self.layouts.last_mut() else { unsafe { c.err("to leave out the position of something, start a column: or a row: first") } };
+        let step = if lay.along > 0 { l.gap } else { 0 };
+        let r = if lay.row {
+            let r = [lay.x + lay.along + step, lay.y, w, h];
+            lay.along += step + w;
+            lay.across = lay.across.max(h);
+            r
+        } else {
+            let w = if stretches { lay.w } else { w };
+            let r = [lay.x, lay.y + lay.along + step, w, h];
+            lay.along += step + h;
+            lay.across = lay.across.max(w);
+            r
+        };
+        self.last = r;
+        r
+    }
+    /// What goes on top of everything else: an open dropdown list and a tooltip.
+    fn overlays(&mut self, l: &mut Look) {
+        let saved = (self.off, self.clip, self.opacity);
+        (self.off, self.clip, self.opacity) = ((0, 0), [0, 0, self.w, self.h], 100);
+        if let Some(p) = self.popup.take() {
+            if p.chosen.is_none() {
+                let h = p.row * p.options.len() as i64;
+                self.rounded(p.x, p.y, p.w, h, l.radius.min(8), l.field);
+                for (i, o) in p.options.iter().enumerate() {
+                    let y = p.y + i as i64 * p.row;
+                    if self.over(p.x, y, p.w, p.row) { self.rounded(p.x, y, p.w, p.row, l.radius.min(8), l.hover) }
+                    let th = l.height(l.text_size);
+                    self.text(l, p.x + 10, y + (p.row - th) / 2, o, l.text_color, l.text_size);
+                }
+                self.border(p.x, p.y, p.w, h, l.radius.min(8), 1, l.border);
+            }
+            self.popup = Some(p);
+        }
+        if let Some(t) = self.tip.take() {
+            let (tw, th) = (l.width(&t, l.text_size) + 16, l.block_height(&t, l.text_size) + 12);
+            let x = (self.input.mouse.0 + 14).min(self.w - tw).max(0);
+            let y = (self.input.mouse.1 + 20).min(self.h - th).max(0);
+            self.rounded(x, y, tw, th, l.radius.min(6), 0x2b2b2b);
+            self.text(l, x + 8, y + 6, &t, 0xffffff, l.text_size);
+        }
+        (self.off, self.clip, self.opacity) = saved;
+    }
+    fn show(&mut self, l: &mut Look) {
+        let clean = if self.popup.is_some() || self.tip.is_some() { Some(self.px.clone()) } else { None };
+        let bottom = self.bottom;
+        self.overlays(l);
+        self.bottom = bottom;
+        if let Some(back) = self.back.as_mut() { unsafe { back.present(&self.px, self.w, self.h) } }
+        if let Some(px) = clean { self.px = px }
+    }
+    fn resize(&mut self, w: i64, h: i64) {
+        let (w, h) = (w.clamp(1, 16384), h.clamp(1, 16384));
+        if (w, h) == (self.w, self.h) { return }
+        let mut px = alloc::vec![self.paper; (w * h) as usize];
+        for y in 0..h.min(self.h) {
+            let n = w.min(self.w) as usize;
+            px[(y * w) as usize..][..n].copy_from_slice(&self.px[(y * self.w) as usize..][..n]);
+        }
+        (self.w, self.h, self.px, self.clip) = (w, h, px, [0, 0, w, h]);
+    }
+    unsafe fn frame(&mut self, l: &mut Look) {
+        let showing = self.back.is_some() && !self.input.closed;
+        if showing { self.show(l) }
+        self.tip = None;
+        (self.off, self.clip) = ((0, 0), [0, 0, self.w, self.h]);
+        self.layouts.clear();
+        self.areas.clear();
+        let i = &mut self.input;
+        i.clicked = [false; 3];
+        i.scroll = 0;
+        i.pressed.clear();
+        i.typed.clear();
+        if !i.down[0] { self.drag = None }
+        if showing {
+            if let Some(back) = self.back.as_mut() { back.poll(&mut self.input) }
+            if let Some((w, h)) = self.input.resized.take() { self.resize(w, h) }
+            // About 60 frames a second.
+            let now = now_ns();
+            if self.next_frame > now {
+                let wait = [0i64, (self.next_frame - now).min(50_000_000)];
+                sys(35, wait.as_ptr() as usize, 0, 0, 0, 0, 0);
+            }
+            self.next_frame = now_ns().max(self.next_frame) + 16_600_000;
+        }
+        let now = now_ns();
+        self.delta = (now - self.last_frame) / 1_000_000;
+        self.last_frame = now;
+        // While a dropdown list is open, a click belongs to it and to nothing underneath.
+        if self.input.clicked[0] {
+            if let Some(p) = self.popup.as_mut() {
+                let (mx, my) = self.input.mouse;
+                if mx >= p.x && mx < p.x + p.w && my >= p.y && my < p.y + p.row * p.options.len() as i64 {
+                    p.chosen = Some(p.options[((my - p.y) / p.row) as usize].clone());
+                } else {
+                    self.popup = None;
+                }
+                self.input.clicked[0] = false;
+            }
+        }
+    }
+    /// A message with buttons, over a dimmed copy of the window. Returns the button clicked.
+    unsafe fn dialog(&mut self, l: &mut Look, message: &str, buttons: &[&str]) -> Option<usize> {
+        if self.back.is_none() { return None }
+        let saved = (self.off, self.clip, self.opacity);
+        let mut behind = self.px.clone();
+        for p in behind.iter_mut() { *p = (*p >> 1) & 0x7f7f7f }
+        self.popup = None;
+        self.tip = None;
+        self.input.clicked = [false; 3];
+        let mut answer = None;
+        while answer.is_none() && !self.input.closed {
+            if behind.len() != self.px.len() { behind = alloc::vec![0x777777; self.px.len()] }
+            self.px.copy_from_slice(&behind);
+            (self.off, self.clip, self.opacity) = ((0, 0), [0, 0, self.w, self.h], 100);
+            let w = 360.min(self.w - 16);
+            let body = l.wrap(message, w - 40);
+            let h = l.block_height(&body, l.text_size) + 92;
+            let (x, y) = ((self.w - w) / 2, (self.h - h) / 2);
+            self.rounded(x, y, w, h, l.radius, l.field);
+            self.border(x, y, w, h, l.radius, 1, l.border);
+            self.text(l, x + 20, y + 20, &body, l.text_color, l.text_size);
+            let bw = (w - 20) / buttons.len() as i64 - 10;
+            for (n, label) in buttons.iter().enumerate() {
+                let (bx, by) = (x + 15 + n as i64 * (bw + 10), y + h - 50);
+                let fill = if self.over(bx, by, bw, 34) { l.hover } else { l.background };
+                self.rounded(bx, by, bw, 34, l.radius, fill);
+                self.border(bx, by, bw, 34, l.radius, 1, l.border);
+                let (tw, th) = (l.width(label, l.text_size), l.height(l.text_size));
+                self.text(l, bx + (bw - tw) / 2, by + (34 - th) / 2, label, l.text_color, l.text_size);
+                if self.take_click(bx, by, bw, 34) { answer = Some(n) }
+            }
+            if self.input.pressed.iter().any(|k| k == "escape") { break }
+            if answer.is_none() {
+                let areas = core::mem::take(&mut self.areas);
+                let layouts = core::mem::take(&mut self.layouts);
+                self.frame(l);
+                (self.areas, self.layouts) = (areas, layouts);
+            }
+        }
+        for p in behind.iter_mut() { *p = (*p << 1) & 0xfefefe }
+        if behind.len() == self.px.len() { self.px.copy_from_slice(&behind) }
+        (self.off, self.clip, self.opacity) = saved;
+        self.input.clicked = [false; 3];
+        self.input.pressed.clear();
+        answer
     }
 }
 fn scale(size: i64) -> i64 { ((size + 4) / 8).clamp(1, 64) }
@@ -305,6 +533,65 @@ unsafe fn button_index(c: &Ctx, a: &[V]) -> usize {
 }
 unsafe fn now_ns() -> i64 { let t = clock(1); t.0 * 1_000_000_000 + t.1 }
 
+unsafe fn arity(c: &Ctx, a: &[V], with: usize, without: usize, how: &str) -> bool {
+    if a.len() == with { true } else if a.len() == without { false } else { c.err(how) }
+}
+unsafe fn options(c: &Ctx, v: V) -> Vec<String> {
+    if kind(v) != LIST || items(v).is_empty() { wrong(c, v, format!("the choices are a list like [\"one\", \"two\"], got {}", type_name(v))) }
+    items(v).iter().map(|x| text(*x)).collect()
+}
+
+unsafe fn image(c: &mut Ctx, a: &[V]) -> V {
+    let (x, y) = (num(c, a[0]), num(c, a[1]));
+    let p = String::from(st(c, a[2]));
+    let size = match a.len() {
+        3 => None,
+        5 => Some((num(c, a[3]).clamp(0, 16384), num(c, a[4]).clamp(0, 16384))),
+        _ => c.err("image: takes x, y, path, or x, y, path, width, height"),
+    };
+    let g = gui(c);
+    if !g.pictures.contains_key(&p) {
+        let z = path(c, a[2]);
+        let fd = sys(2, z.as_ptr() as usize, 0, 0, 0, 0, 0);
+        if fd < 0 { return c.fail(&format!("can't read {}{}", p, why(fd))) }
+        let d = read_fd(fd as usize);
+        sys(3, fd as usize, 0, 0, 0, 0, 0);
+        let pic = if d.starts_with(b"BM") { bmp(&d) } else { png::decode(&d) };
+        let Some(pic) = pic else { return c.fail(&format!("{} is not a picture that can be shown. Use a .png (not interlaced) or an uncompressed .bmp", p)) };
+        g.pictures.insert(p.clone(), pic);
+    }
+    let pic = &g.pictures[&p];
+    let (pw, ph) = (pic.w, pic.h);
+    let (w, h) = size.unwrap_or((pw, ph));
+    let px = pic.px.as_ptr();
+    g.bottom = g.bottom.max(y + h);
+    for row in 0..h {
+        for col in 0..w {
+            let v = *px.add((row * ph / h * pw + col * pw / w) as usize);
+            let alpha = v >> 24;
+            g.blend(x + col, y + row, v & 0xffffff, alpha + alpha / 255);
+        }
+    }
+    TRUE
+}
+fn bmp(d: &[u8]) -> Option<png::Picture> {
+    if d.len() < 54 { return None }
+    let word = |at: usize| i32::from_le_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]]) as i64;
+    let (start, w, h, bits, packing) = (word(10) as usize, word(18), word(22), d[28] as usize, word(30));
+    if start > d.len() || !(bits == 24 || bits == 32) || !(packing == 0 || packing == 3) || !(1..=16384).contains(&w) || h == 0 || h.abs() > 16384 { return None }
+    let stride = (w as usize * bits / 8 + 3) & !3;
+    if d.len() < start + stride * h.unsigned_abs() as usize { return None }
+    let mut px = Vec::with_capacity((w * h.abs()) as usize);
+    for row in 0..h.abs() {
+        let line = start + stride * if h > 0 { h - 1 - row } else { row } as usize;
+        for col in 0..w {
+            let i = line + col as usize * bits / 8;
+            px.push(0xff000000 | (d[i + 2] as u32) << 16 | (d[i + 1] as u32) << 8 | d[i] as u32);
+        }
+    }
+    Some(png::Picture { w, h: h.abs(), px })
+}
+
 pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
     match op {
         400 => {
@@ -315,39 +602,22 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             let back = if environment("RHYST_GUI").as_deref() == Some("headless") { None } else {
                 match backend::Window::open(&title, w, h) { Ok(b) => Some(b), Err(e) => c.err(&format!("can't open a window: {}", e)) }
             };
-            GUI = Some(Gui { w, h, opacity: 100, px: alloc::vec![0xffffff; (w * h) as usize], input: Input::default(), back, next_frame: 0, focus: None, drag: None });
+            let now = now_ns();
+            GUI = Some(Gui { w, h, px: alloc::vec![0xffffff; (w * h) as usize], paper: 0xffffff, opacity: 100, off: (0, 0), clip: [0, 0, w, h], bottom: 0,
+                input: Input::default(), back, next_frame: 0, opened: now, last_frame: now, delta: 0, focus: None, drag: None,
+                layouts: Vec::new(), areas: Vec::new(), scrolls: BTreeMap::new(), popup: None, tip: None, last: [0; 4],
+                animations: BTreeMap::new(), timers: BTreeMap::new(), pictures: BTreeMap::new() });
             TRUE
         }
         401 => b(GUI.as_ref().map_or(false, |g| !g.input.closed)),
-        402 => {
-            let g = gui(c);
-            let i = &mut g.input;
-            i.clicked = [false; 3];
-            i.scroll = 0;
-            i.pressed.clear();
-            i.typed.clear();
-            if !i.down[0] { g.drag = None }
-            if let Some(back) = g.back.as_mut() {
-                if !g.input.closed {
-                    back.present(&g.px, g.w, g.h);
-                    back.poll(&mut g.input);
-                    // About 60 frames a second.
-                    let now = now_ns();
-                    if g.next_frame > now {
-                        let wait = [0i64, (g.next_frame - now).min(50_000_000)];
-                        sys(35, wait.as_ptr() as usize, 0, 0, 0, 0, 0);
-                    }
-                    g.next_frame = now_ns().max(g.next_frame) + 16_600_000;
-                }
-            }
-            NONE
-        }
-        403 => { let col = color(c, a[0]); gui(c).px.fill(col); NONE }
+        402 => { gui(c).frame(look()); NONE }
+        403 => { let col = color(c, a[0]); let g = gui(c); g.paper = col; g.px.fill(col); NONE }
         404 => {
             let col = color(c, a[4]);
             let (x, y, w, h) = (num(c, a[0]), num(c, a[1]), num(c, a[2]), num(c, a[3]));
             let (g, l) = (gui(c), look());
             if l.shadow > 0 && w > 0 && h > 0 { g.shadow(x, y, w, h, l.radius, l.shadow) }
+            g.last = [x, y, w, h];
             g.rounded(x, y, w, h, l.radius, col); NONE
         }
         405 => { let col = color(c, a[3]); gui(c).circle(num(c, a[0]), num(c, a[1]), num(c, a[2]).clamp(0, 32768), col); NONE }
@@ -364,47 +634,67 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
         }
         408 => { let col = color(c, a[2]); gui(c).blend(num(c, a[0]), num(c, a[1]), col, 256); NONE }
         409 => {
-            let col = a.get(3).map_or(look().text_color, |v| color(c, *v));
-            let size = a.get(4).map_or(look().text_size, |v| num(c, *v));
-            let t = text(a[2]);
-            gui(c).text(look(), num(c, a[0]), num(c, a[1]), &t, col, size); NONE
+            let (g, l) = (gui(c), look());
+            let placed = a.len() >= 3 && kind(a[0]) != STR;
+            let rest = if placed { &a[2..] } else { a };
+            if rest.len() > 3 { c.err("label: takes text, color, size, with x, y in front if it is not in a row: or column:") }
+            let t = text(rest[0]);
+            let col = rest.get(1).map_or(l.text_color, |v| color(c, *v));
+            let size = rest.get(2).map_or(l.text_size, |v| num(c, *v));
+            let (tw, th) = (l.width(&t, size), l.block_height(&t, size));
+            let (x, y) = if placed { (num(c, a[0]), num(c, a[1])) } else { let r = g.slot(c, l, tw, th, false); (r[0], r[1]) };
+            g.last = [x, y, tw, th];
+            g.text(l, x, y, &t, col, size); NONE
         }
         410 => {
-            let (x, y, w, h) = (num(c, a[0]), num(c, a[1]), num(c, a[2]), num(c, a[3]));
-            let t = text(a[4]);
+            let placed = arity(c, a, 5, 1, "button: takes x, y, width, height, text, or just text inside a row: or column:");
             let (g, l) = (gui(c), look());
+            let t = text(*a.last().unwrap());
+            let (tw, th) = (l.width(&t, l.text_size), l.height(l.text_size));
+            let [x, y, w, h] = if placed { [0, 1, 2, 3].map(|i| num(c, a[i])) } else { g.slot(c, l, tw + 2 * l.padding, (th + 16).max(32), true) };
+            g.last = [x, y, w, h];
             let over = g.over(x, y, w, h);
             let fill = if over && g.input.down[0] { l.pressed } else if over { l.hover } else { l.background };
             g.panel(l, x, y, w, h, l.radius, fill, l.border);
-            let (tw, th) = (l.width(&t, l.text_size), l.height(l.text_size));
             g.text(l, x + (w - tw) / 2, y + (h - th) / 2, &t, l.text_color, l.text_size);
-            let hit = over && g.input.clicked[0];
-            if hit { g.input.clicked[0] = false }
-            b(hit)
+            b(g.take_click(x, y, w, h))
         }
-        411 => {
-            let (x, y) = (num(c, a[0]), num(c, a[1]));
-            let t = text(a[2]);
-            let mut on = !matches!(a[3], FALSE | NONE | 1);
+        411 | 431 => {
+            let placed = arity(c, a, 4, 2, if op == 411 { "checkbox: takes x, y, text, on, or text, on inside a row: or column:" } else { "switch: takes x, y, text, on, or text, on inside a row: or column:" });
             let (g, l) = (gui(c), look());
-            if g.over(x, y, 28 + l.width(&t, l.text_size), 20) && g.input.clicked[0] { on = !on; g.input.clicked[0] = false }
-            g.panel(l, x, y, 20, 20, l.radius.min(10), if on { l.accent } else { l.field }, if on { l.accent } else { l.border });
-            if on {
-                g.line((x + 4, y + 10), (x + 8, y + 14), 3, 0xffffff);
-                g.line((x + 8, y + 14), (x + 15, y + 5), 3, 0xffffff);
+            let rest = &a[a.len() - 2..];
+            let t = text(rest[0]);
+            let mut on = truth(rest[1]);
+            let mark = if op == 411 { 20 } else { 38 };
+            let wide = mark + 8 + l.width(&t, l.text_size);
+            let [x, y, _, _] = if placed { [num(c, a[0]), num(c, a[1]), 0, 0] } else { g.slot(c, l, wide, 20, false) };
+            g.last = [x, y, wide, 20];
+            if g.take_click(x, y, wide, 20) { on = !on }
+            if op == 411 {
+                g.panel(l, x, y, 20, 20, l.radius.min(10), if on { l.accent } else { l.field }, if on { l.accent } else { l.border });
+                if on {
+                    g.line((x + 4, y + 10), (x + 8, y + 14), 3, 0xffffff);
+                    g.line((x + 8, y + 14), (x + 15, y + 5), 3, 0xffffff);
+                }
+            } else {
+                g.rounded(x, y, 38, 20, 10, if on { l.accent } else { l.track });
+                g.circle(if on { x + 28 } else { x + 10 }, y + 10, 7, 0xffffff);
             }
             let th = l.height(l.text_size);
-            g.text(l, x + 28, y + (20 - th) / 2, &t, l.text_color, l.text_size);
+            g.text(l, x + mark + 8, y + (20 - th) / 2, &t, l.text_color, l.text_size);
             b(on)
         }
         412 => {
-            let (x, y, w) = (num(c, a[0]), num(c, a[1]), num(c, a[2]).max(20));
-            let (mut value, min, max) = (num(c, a[3]), num(c, a[4]), num(c, a[5]));
-            if min > max { c.err(&format!("slider: the smallest value {} is bigger than the largest {}", min, max)) }
+            let placed = arity(c, a, 6, 3, "slider: takes x, y, width, value, smallest, largest, or value, smallest, largest inside a row: or column:");
             let (g, l) = (gui(c), look());
+            let rest = &a[a.len() - 3..];
+            let (mut value, min, max) = (num(c, rest[0]), num(c, rest[1]), num(c, rest[2]));
+            if min > max { c.err(&format!("slider: the smallest value {} is bigger than the largest {}", min, max)) }
+            let [x, y, w, _] = if placed { [num(c, a[0]), num(c, a[1]), num(c, a[2]).max(20), 20] } else { g.slot(c, l, 200, 20, true) };
+            g.last = [x, y, w, 20];
             if g.input.clicked[0] && g.over(x, y, w, 20) { g.drag = Some((x, y)) }
             if g.drag == Some((x, y)) {
-                let along = (g.input.mouse.0 - x - 10).clamp(0, w - 20);
+                let along = (g.input.mouse.0 - g.off.0 - x - 10).clamp(0, w - 20);
                 value = min + (along * (max - min) + (w - 20) / 2) / (w - 20).max(1);
             }
             value = value.clamp(min, max);
@@ -415,12 +705,17 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             g.circle(knob, y + 10, 10, l.accent);
             int(value)
         }
-        413 => {
-            let (x, y, w) = (num(c, a[0]), num(c, a[1]), num(c, a[2]));
-            let mut t = text(a[3]);
+        413 | 435 => {
+            let area = op == 435;
+            let placed = if area { arity(c, a, 5, 2, "textarea: takes x, y, width, height, text, or height, text inside a row: or column:") }
+                else { arity(c, a, 4, 1, "textbox: takes x, y, width, text, or just text inside a row: or column:") };
             let (g, l) = (gui(c), look());
+            let mut t = text(*a.last().unwrap());
             let th = l.height(l.text_size);
-            let h = (th + 12).max(28);
+            let [x, y, w, h] = if placed {
+                [num(c, a[0]), num(c, a[1]), num(c, a[2]), if area { num(c, a[3]) } else { (th + 12).max(28) }]
+            } else { g.slot(c, l, 200, if area { num(c, a[0]).max(28) } else { (th + 12).max(28) }, true) };
+            g.last = [x, y, w, h];
             if g.input.clicked[0] {
                 if g.over(x, y, w, h) { g.focus = Some((x, y)) } else if g.focus == Some((x, y)) { g.focus = None }
             }
@@ -431,48 +726,37 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
                 }
                 for k in &g.input.pressed {
                     if k == "backspace" { t.pop(); }
+                    if k == "enter" && area { t.push('\n') }
                 }
             }
             g.panel(l, x, y, w, h, l.radius, l.field, if focused { l.accent } else { l.border });
-            // Long text shows its end, where the typing happens.
             let pad = 6 + (l.radius.min(h / 2) / 3);
-            let mut shown: &str = &t;
-            while !shown.is_empty() && l.width(shown, l.text_size) > w - 2 * pad - 4 {
-                let mut rest = shown.chars();
-                rest.next();
-                shown = rest.as_str();
-            }
-            g.text(l, x + pad, y + (h - th) / 2, shown, l.text_color, l.text_size);
-            if focused { g.rect(x + pad + 1 + l.width(shown, l.text_size), y + (h - th) / 2 - 2, 2, th + 4, l.accent) }
+            let room = w - 2 * pad - 4;
+            // Long text shows its end, where the typing happens.
+            let (shown, tx, ty, endx, endy) = if area {
+                let all = l.wrap(&t, room);
+                let lh = l.line_height(l.text_size);
+                let lines: Vec<&str> = all.split('\n').collect();
+                let fit = ((h - 12) / lh.max(1)).max(1) as usize;
+                let visible = &lines[lines.len().saturating_sub(fit)..];
+                let last = *visible.last().unwrap();
+                (visible.join("\n"), x + pad, y + 7, l.width(last, l.text_size), (visible.len() as i64 - 1) * lh)
+            } else {
+                let mut shown: &str = &t;
+                while !shown.is_empty() && l.width(shown, l.text_size) > room {
+                    let mut rest = shown.chars();
+                    rest.next();
+                    shown = rest.as_str();
+                }
+                (String::from(shown), x + pad, y + (h - th) / 2, l.width(shown, l.text_size), 0)
+            };
+            g.text(l, tx, ty, &shown, l.text_color, l.text_size);
+            if focused { g.rect(tx + 1 + endx, ty + endy - 2, 2, th + 4, l.accent) }
             c.str(&t)
         }
-        414 => {
-            let (x, y) = (num(c, a[0]), num(c, a[1]));
-            let p = st(c, a[2]);
-            let z = path(c, a[2]);
-            let fd = sys(2, z.as_ptr() as usize, 0, 0, 0, 0, 0);
-            if fd < 0 { return c.fail(&format!("can't read {}{}", p, why(fd))) }
-            let d = read_fd(fd as usize);
-            sys(3, fd as usize, 0, 0, 0, 0, 0);
-            let bad = |c: &mut Ctx| c.fail(&format!("{} is not an uncompressed 24 or 32 bit .bmp picture", p));
-            if d.len() < 54 || &d[..2] != b"BM" { return bad(c) }
-            let word = |at: usize| i32::from_le_bytes([d[at], d[at + 1], d[at + 2], d[at + 3]]) as i64;
-            let (start, w, h, bits, packing) = (word(10) as usize, word(18), word(22), d[28] as usize, word(30));
-            if !(bits == 24 || bits == 32) || !(packing == 0 || packing == 3) || !(1..=32768).contains(&w) || h == 0 || h.abs() > 32768 { return bad(c) }
-            let stride = (w as usize * bits / 8 + 3) & !3;
-            if d.len() < start + stride * h.unsigned_abs() as usize { return bad(c) }
-            let g = gui(c);
-            for row in 0..h.abs() {
-                let line = start + stride * if h > 0 { h - 1 - row } else { row } as usize;
-                for col in 0..w {
-                    let i = line + col as usize * bits / 8;
-                    g.blend(x + col, y + row, (d[i + 2] as u32) << 16 | (d[i + 1] as u32) << 8 | d[i] as u32, 256);
-                }
-            }
-            TRUE
-        }
-        415 => int(gui(c).input.mouse.0),
-        416 => int(gui(c).input.mouse.1),
+        414 => image(c, a),
+        415 => { let g = gui(c); int(g.input.mouse.0 - g.off.0) }
+        416 => { let g = gui(c); int(g.input.mouse.1 - g.off.1) }
         417 => { let i = button_index(c, a); b(gui(c).input.down[i]) }
         418 => { let i = button_index(c, a); b(gui(c).input.clicked[i]) }
         419 => { let k = st(c, a[0]).to_lowercase(); b(gui(c).input.held.contains(&k)) }
@@ -493,7 +777,9 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             NONE
         }
         427 => {
-            let g = gui(c);
+            let (g, l) = (gui(c), look());
+            let clean = g.px.clone();
+            g.overlays(l);
             let (w, h) = (g.w as u32, g.h as u32);
             let mut o: Vec<u8> = Vec::with_capacity(54 + g.px.len() * 4);
             o.extend_from_slice(b"BM");
@@ -501,6 +787,7 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
                 o.extend_from_slice(&n.to_le_bytes());
             }
             for p in &g.px { o.extend_from_slice(&p.to_le_bytes()) }
+            g.px = clean;
             let z = path(c, a[0]);
             let fd = sys(2, z.as_ptr() as usize, 0o1101, 0o644, 0, 0, 0);
             if fd < 0 { return c.fail(&format!("can't write {}{}", s(a[0]), why(fd))) }
@@ -508,11 +795,238 @@ pub unsafe fn op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             sys(3, fd as usize, 0, 0, 0, 0, 0);
             TRUE
         }
-        429 => { style(c, a); NONE }
-        _ => {
+        428 => {
             let size = a.get(1).map_or(look().text_size, |v| num(c, *v));
             int(look().width(&text(a[0]), size))
         }
+        429 => { theme(c, a); NONE }
+        430 => {
+            let placed = arity(c, a, 4, 1, "progress: takes x, y, width, percent, or just percent inside a row: or column:");
+            let (g, l) = (gui(c), look());
+            let value = num(c, *a.last().unwrap()).clamp(0, 100);
+            let [x, y, w, h] = if placed { [num(c, a[0]), num(c, a[1]), num(c, a[2]), 12] } else { g.slot(c, l, 200, 12, true) };
+            g.last = [x, y, w, h];
+            let r = l.radius.min(h / 2);
+            g.rounded(x, y, w, h, r, l.track);
+            g.rounded(x, y, w * value / 100, h, r, l.accent);
+            NONE
+        }
+        432 => {
+            let placed = arity(c, a, 5, 3, "radio: takes x, y, text, this choice, chosen, or text, this choice, chosen inside a row: or column:");
+            let (g, l) = (gui(c), look());
+            let rest = &a[a.len() - 3..];
+            let t = text(rest[0]);
+            let wide = 28 + l.width(&t, l.text_size);
+            let [x, y, _, _] = if placed { [num(c, a[0]), num(c, a[1]), 0, 0] } else { g.slot(c, l, wide, 20, false) };
+            g.last = [x, y, wide, 20];
+            let now = if g.take_click(x, y, wide, 20) { rest[1] } else { rest[2] };
+            g.circle(x + 10, y + 10, 10, l.border);
+            g.circle(x + 10, y + 10, 9, l.field);
+            if eq(now, rest[1]) { g.circle(x + 10, y + 10, 6, l.accent) }
+            let th = l.height(l.text_size);
+            g.text(l, x + 28, y + (20 - th) / 2, &t, l.text_color, l.text_size);
+            now
+        }
+        433 => {
+            let placed = arity(c, a, 5, 2, "dropdown: takes x, y, width, choices, chosen, or choices, chosen inside a row: or column:");
+            let (g, l) = (gui(c), look());
+            let rest = &a[a.len() - 2..];
+            let list = options(c, rest[0]);
+            let mut now = text(rest[1]);
+            let th = l.height(l.text_size);
+            let widest = list.iter().map(|o| l.width(o, l.text_size)).max().unwrap_or(0);
+            let [x, y, w, h] = if placed { [num(c, a[0]), num(c, a[1]), num(c, a[2]), (th + 16).max(32)] } else { g.slot(c, l, widest + 48, (th + 16).max(32), true) };
+            g.last = [x, y, w, h];
+            let mine = g.popup.as_ref().map_or(false, |p| p.id == (x, y));
+            if mine {
+                if let Some(v) = g.popup.as_ref().and_then(|p| p.chosen.clone()) { now = v; g.popup = None }
+            } else if g.take_click(x, y, w, h) {
+                let row = (th + 12).max(28);
+                let (sx, sy) = (x + g.off.0, y + g.off.1);
+                let tall = row * list.len() as i64;
+                let below = sy + h + 2;
+                let top = if below + tall > g.h && sy - tall - 2 >= 0 { sy - tall - 2 } else { below };
+                g.popup = Some(Popup { id: (x, y), x: sx, y: top, w, row, options: list, chosen: None });
+            }
+            g.panel(l, x, y, w, h, l.radius, if g.over(x, y, w, h) { l.hover } else { l.field }, if mine { l.accent } else { l.border });
+            g.text(l, x + 10, y + (h - th) / 2, &now, l.text_color, l.text_size);
+            g.triangle([(x + w - 22, y + h / 2 - 3), (x + w - 10, y + h / 2 - 3), (x + w - 16, y + h / 2 + 4)], l.text_color);
+            c.str(&now)
+        }
+        434 => {
+            let placed = arity(c, a, 5, 2, "tabs: takes x, y, width, names, chosen, or names, chosen inside a row: or column:");
+            let (g, l) = (gui(c), look());
+            let rest = &a[a.len() - 2..];
+            let list = options(c, rest[0]);
+            let mut now = text(rest[1]);
+            let th = l.height(l.text_size);
+            let n = list.len() as i64;
+            let natural = list.iter().map(|o| l.width(o, l.text_size)).max().unwrap_or(0) + 2 * l.padding;
+            let [x, y, w, h] = if placed { [num(c, a[0]), num(c, a[1]), num(c, a[2]), th + 20] } else { g.slot(c, l, natural * n, th + 20, true) };
+            g.last = [x, y, w, h];
+            g.rect(x, y + h - 2, w, 2, l.track);
+            for (i, name) in list.iter().enumerate() {
+                let (tx, tw) = (x + i as i64 * w / n, (i as i64 + 1) * w / n - i as i64 * w / n);
+                if g.take_click(tx, y, tw, h) { now = name.clone() }
+                if g.over(tx, y, tw, h) { g.rounded(tx, y, tw, h - 2, l.radius.min(8), l.hover) }
+                if *name == now { g.rect(tx, y + h - 3, tw, 3, l.accent) }
+                let nw = l.width(name, l.text_size);
+                g.text(l, tx + (tw - nw) / 2, y + (h - th) / 2, name, l.text_color, l.text_size);
+            }
+            c.str(&now)
+        }
+        436 => {
+            let placed = arity(c, a, 3, 1, "link: takes x, y, text, or just text inside a row: or column:");
+            let (g, l) = (gui(c), look());
+            let t = text(*a.last().unwrap());
+            let (tw, th) = (l.width(&t, l.text_size), l.height(l.text_size));
+            let [x, y, _, _] = if placed { [num(c, a[0]), num(c, a[1]), 0, 0] } else { g.slot(c, l, tw, th + 3, false) };
+            g.last = [x, y, tw, th + 3];
+            g.text(l, x, y, &t, l.accent, l.text_size);
+            if g.over(x, y, tw, th + 3) { g.rect(x, y + th + 1, tw, 1, l.accent) }
+            b(g.take_click(x, y, tw, th + 3))
+        }
+        437 => {
+            let placed = arity(c, a, 4, 1, "paragraph: takes x, y, width, text, or just text inside a column:");
+            let (g, l) = (gui(c), look());
+            let t = text(*a.last().unwrap());
+            let room = if placed { num(c, a[2]) } else { g.layouts.last().map_or(0, |lay| if lay.row { 240 } else { lay.w }) };
+            let body = l.wrap(&t, room);
+            let th = l.block_height(&body, l.text_size);
+            let [x, y, _, _] = if placed { [num(c, a[0]), num(c, a[1]), 0, 0] } else { g.slot(c, l, room, th, true) };
+            g.last = [x, y, room, th];
+            g.text(l, x, y, &body, l.text_color, l.text_size);
+            NONE
+        }
+        438 => {
+            let t = text(a[0]);
+            let g = gui(c);
+            let [x, y, w, h] = g.last;
+            if g.over(x, y, w, h) { g.tip = Some(t) }
+            NONE
+        }
+        439 => {
+            if !(6..=7).contains(&a.len()) { c.err("gradient: takes x, y, width, height, color, color, and optionally \"right\"") }
+            let (x, y, w, h) = (num(c, a[0]), num(c, a[1]), num(c, a[2]), num(c, a[3]));
+            let (p, q) = (color(c, a[4]), color(c, a[5]));
+            let across = match a.get(6).map(|v| st(c, *v)) {
+                None | Some("down") => false,
+                Some("right") => true,
+                Some(t) => c.err(&format!("a gradient goes \"down\" or \"right\", not '{}'", t)),
+            };
+            let (g, l) = (gui(c), look());
+            let r = l.radius.min(w / 2).min(h / 2);
+            g.last = [x, y, w, h];
+            let saved = g.clip;
+            let steps = if across { w } else { h };
+            for i in 0..steps.max(0) {
+                let k = (i * 256 / (steps - 1).max(1)) as u32;
+                let mix = |s: u32| (((p >> s & 255) * (256 - k) + (q >> s & 255) * k) / 256) << s;
+                let (sx, sy, sw, sh) = if across { (x + i, y, 1, h) } else { (x, y + i, w, 1) };
+                g.clip = [saved[0].max(sx + g.off.0), saved[1].max(sy + g.off.1), saved[2].min(sx + sw + g.off.0), saved[3].min(sy + sh + g.off.1)];
+                if g.clip[0] < g.clip[2] && g.clip[1] < g.clip[3] { g.rounded(x, y, w, h, r, mix(16) | mix(8) | mix(0)) }
+            }
+            g.clip = saved;
+            NONE
+        }
+        440 | 441 => {
+            let row = op == 440;
+            let l = look();
+            let g = gui(c);
+            let v: Vec<i64> = a.iter().map(|x| num(c, *x)).collect();
+            let lay = if v.len() >= 2 {
+                Layout { row, x: v[0], y: v[1], w: v.get(2).copied().unwrap_or(g.w - v[0] - l.padding), along: 0, across: 0 }
+            } else if let Some(p) = g.layouts.last() {
+                let step = if p.along > 0 { l.gap } else { 0 };
+                let (x, y) = if p.row { (p.x + p.along + step, p.y) } else { (p.x, p.y + p.along + step) };
+                Layout { row, x, y, w: v.first().copied().unwrap_or(if p.row { 200 } else { p.w }), along: 0, across: 0 }
+            } else {
+                c.err(if row { "the first row: needs a position, like  row: 20, 20" } else { "the first column: needs a position, like  column: 20, 20" })
+            };
+            g.layouts.push(lay);
+            NONE
+        }
+        442 => {
+            let l = look();
+            let g = gui(c);
+            let Some(done) = g.layouts.pop() else { c.err("end_layout: has no row: or column: to end") };
+            let (w, h) = if done.row { (done.along, done.across) } else { (done.across, done.along) };
+            if !g.layouts.is_empty() { g.slot(c, l, w, h, false); }
+            g.last = [done.x, done.y, w, h];
+            NONE
+        }
+        443 => {
+            let n = num(c, a[0]).clamp(0, 16384);
+            let g = gui(c);
+            let Some(lay) = g.layouts.last_mut() else { c.err("spacer: goes inside a row: or a column:") };
+            lay.along += n;
+            NONE
+        }
+        444 => {
+            let v = [0, 1, 2, 3].map(|i| num(c, a[i]));
+            let g = gui(c);
+            let [x, y, w, h] = v;
+            let id = (x, y);
+            let mut at = g.scrolls.get(&id).copied().unwrap_or(0);
+            if g.input.scroll != 0 && g.over(x, y, w, h) && g.popup.is_none() { at -= g.input.scroll * 40; g.input.scroll = 0 }
+            at = at.max(0);
+            g.scrolls.insert(id, at);
+            g.areas.push(Area { id, x, y, w, h, clip: g.clip, off: g.off, bottom: g.bottom });
+            let (sx, sy) = (x + g.off.0, y + g.off.1);
+            g.clip = [g.clip[0].max(sx), g.clip[1].max(sy), g.clip[2].min(sx + w), g.clip[3].min(sy + h)];
+            if g.clip[0] >= g.clip[2] || g.clip[1] >= g.clip[3] { g.clip = [0; 4] }
+            g.off.1 -= at;
+            g.bottom = y;
+            NONE
+        }
+        445 => {
+            let l = look();
+            let g = gui(c);
+            let Some(area) = g.areas.pop() else { c.err("end_scroll: has no scroll_area: to end") };
+            let content = g.bottom - area.y;
+            (g.clip, g.off) = (area.clip, area.off);
+            g.bottom = area.bottom.max(area.y + area.h);
+            let most = (content - area.h).max(0);
+            let at = g.scrolls.get(&area.id).copied().unwrap_or(0).min(most);
+            g.scrolls.insert(area.id, at);
+            if most > 0 {
+                let bar = (area.h * area.h / content).max(20).min(area.h);
+                g.rounded(area.x + area.w - 6, area.y + (area.h - bar) * at / most, 5, bar, 2, l.border);
+            }
+            NONE
+        }
+        446 => {
+            let name = text(a[0]);
+            let (to, ms) = (num(c, a[1]), num(c, a[2]).max(1));
+            let g = gui(c);
+            let now = now_ns() / 1_000_000;
+            let value = |n: &Animation| {
+                let t = ((now - n.start) * 1024 / ms).clamp(0, 1024);
+                let eased = t * t * (3 * 1024 - 2 * t) / (1024 * 1024);
+                n.from + (n.to - n.from) * eased / 1024
+            };
+            let n = g.animations.entry(name).or_insert(Animation { from: to, to, start: now });
+            if n.to != to { *n = Animation { from: value(n), to, start: now } }
+            int(value(n))
+        }
+        447 => {
+            let ms = num(c, a[0]).max(1);
+            let g = gui(c);
+            let now = now_ns();
+            let due = g.timers.entry(ms).or_insert(now + ms * 1_000_000);
+            if now < *due { FALSE } else { *due = (*due + ms * 1_000_000).max(now); TRUE }
+        }
+        448 => int(gui(c).delta),
+        449 => int((now_ns() - gui(c).opened) / 1_000_000),
+        450 => { let t = text(a[0]); gui(c).dialog(look(), &t, &["OK"]); NONE }
+        451 => { let t = text(a[0]); b(gui(c).dialog(look(), &t, &["Yes", "No"]) == Some(0)) }
+        452 => {
+            let on = a.first().map_or(true, |v| truth(*v));
+            let g = gui(c);
+            if let Some(back) = g.back.as_mut() { back.resizable(on, g.w, g.h) }
+            NONE
+        }
+        _ => c.err("unknown gui operation"),
     }
 }
 
@@ -533,6 +1047,9 @@ mod backend {
         fd: usize,
         id: u32,
         gc: u32,
+        /// Frames are assembled here, off screen, then copied to the window in one request.
+        pixmap: u32,
+        pixmap_size: (i64, i64),
         depth: u8,
         max_request: usize,
         delete: u32,
@@ -622,7 +1139,7 @@ mod backend {
             let root = u32at(&d, screen);
             let depth = d[screen + 38];
             if depth != 24 && depth != 32 { return Err(format!("the display uses {} bit color, and 24 is needed", depth)) }
-            let mut win = Window { fd, id: base, gc: base + 1, depth, max_request, delete: 0, net_name: 0, utf8: 0, keys: Vec::new(), per_key: 0, min_key, buf: Vec::new(), lost: false };
+            let mut win = Window { fd, id: base, gc: base + 1, pixmap: base + 2, pixmap_size: (0, 0), depth, max_request, delete: 0, net_name: 0, utf8: 0, keys: Vec::new(), per_key: 0, min_key, buf: Vec::new(), lost: false };
             let protocols = win.atom("WM_PROTOCOLS")?;
             win.delete = win.atom("WM_DELETE_WINDOW")?;
             win.net_name = win.atom("_NET_WM_NAME")?;
@@ -635,9 +1152,10 @@ mod backend {
             let mut o = alloc::vec![1u8, 0, 10, 0];
             words(&mut o, &[win.id, root]);
             for v in [0u16, 0, w as u16, h as u16, 0, 1] { o.extend_from_slice(&v.to_le_bytes()) }
-            words(&mut o, &[0, 0x802, 0xffffff, 1 | 2 | 4 | 8 | 0x40 | 0x20000 | 0x200000]);
-            o.extend_from_slice(&[55, 0, 4, 0]);
-            words(&mut o, &[win.gc, win.id, 0]);
+            // No background color, and contents stay put when resized: otherwise the server blanks the window.
+            words(&mut o, &[0, 0x810, 1, 1 | 2 | 4 | 8 | 0x40 | 0x20000 | 0x200000]);
+            o.extend_from_slice(&[55, 0, 5, 0]);
+            words(&mut o, &[win.gc, win.id, 0x10000, 0]);
             // Closing the window sends a message instead of cutting the connection.
             let delete = win.delete;
             property(&mut o, win.id, protocols, 4, 32, &delete.to_le_bytes());
@@ -684,8 +1202,30 @@ mod backend {
             send(self.fd, &o);
         }
         pub unsafe fn close(&mut self) { sys(3, self.fd, 0, 0, 0, 0, 0); }
+        pub unsafe fn resizable(&mut self, on: bool, w: i64, h: i64) {
+            let mut hints = [0u32; 18];
+            if on { hints[0] = 16; hints[5] = 120; hints[6] = 80 } else {
+                hints[0] = 16 | 32;
+                hints[5] = w as u32; hints[6] = h as u32; hints[7] = w as u32; hints[8] = h as u32;
+            }
+            let (mut o, mut raw) = (Vec::new(), Vec::new());
+            words(&mut raw, &hints);
+            property(&mut o, self.id, 40, 41, 32, &raw);
+            send(self.fd, &o);
+        }
         pub unsafe fn present(&mut self, px: &[u32], w: i64, h: i64) {
             if self.lost { return }
+            if self.pixmap_size != (w, h) {
+                self.buf.clear();
+                if self.pixmap_size != (0, 0) {
+                    self.buf.extend_from_slice(&[54, 0, 2, 0]);
+                    words(&mut self.buf, &[self.pixmap]);
+                }
+                self.buf.extend_from_slice(&[53, self.depth, 4, 0]);
+                words(&mut self.buf, &[self.pixmap, self.id, w as u32 | (h as u32) << 16]);
+                if !send(self.fd, &self.buf) { self.lost = true; return }
+                self.pixmap_size = (w, h);
+            }
             let rows = ((self.max_request - 24) / (w as usize * 4)).max(1);
             let mut y = 0;
             while y < h as usize {
@@ -694,12 +1234,16 @@ mod backend {
                 self.buf.clear();
                 self.buf.extend_from_slice(&[72, 2]);
                 self.buf.extend_from_slice(&((6 + bytes / 4) as u16).to_le_bytes());
-                words(&mut self.buf, &[self.id, self.gc, w as u32 | (n as u32) << 16, (y as u32) << 16, (self.depth as u32) << 8]);
+                words(&mut self.buf, &[self.pixmap, self.gc, w as u32 | (n as u32) << 16, (y as u32) << 16, (self.depth as u32) << 8]);
                 let part = &px[y * w as usize..(y + n) * w as usize];
                 self.buf.extend_from_slice(core::slice::from_raw_parts(part.as_ptr() as *const u8, bytes));
                 if !send(self.fd, &self.buf) { self.lost = true; return }
                 y += n;
             }
+            self.buf.clear();
+            self.buf.extend_from_slice(&[62, 0, 7, 0]);
+            words(&mut self.buf, &[self.pixmap, self.id, self.gc, 0, 0, w as u32 | (h as u32) << 16]);
+            if !send(self.fd, &self.buf) { self.lost = true }
         }
         fn keysym(&self, code: usize, column: usize) -> u32 {
             self.keys.get((code - self.min_key) * self.per_key + column).copied().unwrap_or(0)
@@ -743,6 +1287,7 @@ mod backend {
                     }
                     6 => i.mouse = pos,
                     10 => { i.held.clear(); i.down = [false; 3] }
+                    22 => i.resized = Some((u16at(&e, 20) as i64, u16at(&e, 22) as i64)),
                     33 => if u32at(&e, 12) == self.delete { i.closed = true; self.close(); self.lost = true },
                     1 | 35 => {
                         let mut skip = alloc::vec![0u8; u32at(&e, 4) as usize * 4];
@@ -803,6 +1348,8 @@ mod backend {
         fn SetWindowTextW(h: H, t: *const u16) -> i32;
         fn LoadCursorW(instance: H, name: usize) -> H;
         fn SetProcessDPIAware() -> i32;
+        fn SetWindowLongPtrW(h: H, index: i32, value: isize) -> isize;
+        fn SetWindowPos(h: H, after: H, x: i32, y: i32, w: i32, height: i32, flags: u32) -> i32;
         fn SetCapture(h: H) -> H;
         fn ReleaseCapture() -> i32;
     }
@@ -835,6 +1382,8 @@ mod backend {
         match msg {
             0x10 => { i.closed = true; DestroyWindow(h); return 0 }
             0x0f => { ValidateRect(h, core::ptr::null()); return 0 }
+            0x14 => return 1,
+            0x05 => if wp != 1 { i.resized = Some(((lp & 0xffff) as i64, (lp >> 16 & 0xffff) as i64)) },
             0x08 => { i.held.clear(); i.down = [false; 3] }
             0x100 => { if let Some(k) = key_name(wp) { hold(i, k, true) } }
             0x101 => { if let Some(k) = key_name(wp) { hold(i, k, false) } }
@@ -878,6 +1427,11 @@ mod backend {
         }
         pub unsafe fn title(&mut self, t: &str) { SetWindowTextW(self.h, utf16(t).as_ptr()); }
         pub unsafe fn close(&mut self) { DestroyWindow(self.h); SEEN = None; }
+        pub unsafe fn resizable(&mut self, on: bool, _w: i64, _h: i64) {
+            // Visible, with a title bar, close and minimize; plus a sizing border and maximize when on.
+            SetWindowLongPtrW(self.h, -16, if on { 0x10cf0000 } else { 0x10ca0000 });
+            SetWindowPos(self.h, 0, 0, 0, 0, 0, 0x27);
+        }
         pub unsafe fn present(&mut self, px: &[u32], w: i64, h: i64) {
             let dc = GetDC(self.h);
             let info: [u32; 11] = [40, w as u32, (-h as i32) as u32, 1 | 32 << 16, 0, 0, 0, 0, 0, 0, 0];
@@ -899,6 +1453,7 @@ mod backend {
                 i.pressed = core::mem::take(&mut seen.pressed);
                 i.typed = core::mem::take(&mut seen.typed);
                 i.closed = seen.closed;
+                i.resized = seen.resized.take();
             }
         }
     }

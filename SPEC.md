@@ -63,9 +63,22 @@ Enable with `use: name.rhl`. `standard` is always on.
     frame), `close_window:`, `window_title: text`, `window_width:`, `window_height:`
   - drawing: `fill: color`, `rect: x, y, w, h, color`, `circle: x, y, radius, color`, `line: x1, y1, x2, y2, color, thickness`,
     `triangle: x1, y1, x2, y2, x3, y3, color`, `pixel: x, y, color`, `label: x, y, text, color, size`, `text_width: text, size`,
-    `image: x, y, path` (.bmp), `screenshot: path` (saves a .bmp)
+    `screenshot: path` (saves a .bmp)
   - widgets, called every frame: `button: x, y, w, h, text` is true when clicked, `checkbox: x, y, text, on`,
     `slider: x, y, w, value, min, max` and `textbox: x, y, w, text` return the new value
+  - more widgets: `switch: x, y, text, on`, `radio: x, y, text, this_choice, chosen`, `dropdown: x, y, w, choices, chosen`,
+    `tabs: x, y, w, names, chosen`, `textarea: x, y, w, h, text`, `progress: x, y, w, percent`, `link: x, y, text` (true when
+    clicked), `paragraph: x, y, w, text` (wraps), `tooltip: text` (for the thing drawn just before it)
+  - layout: between `column: x, y, width` or `row: x, y` and `end_layout:`, widgets place themselves, so leave out x, y and
+    the size: `button: "Save"`, `slider: volume, 0, 100`, `textarea: height, text`. Rows and columns nest (`column: width`
+    inside a row). `spacer: pixels` adds room. `gap` and `padding` are theme settings. See `examples/app.rhy`.
+  - scrolling: everything between `scroll_area: x, y, w, h` and `end_scroll:` is clipped to that box and scrolls
+  - shading and pictures: `gradient: x, y, w, h, color, color, "down"` (or `"right"`), `image: x, y, path, w, h` (.png or
+    .bmp, the size is optional)
+  - time: `animate: name, target, ms` glides to the target and returns the value for this frame, `every: ms` is true once
+    each time that long has passed, `delta:` is ms since the last frame, `elapsed:` is ms since the window opened
+  - dialogs: `alert: text`, `ask: text` (Yes or No, true for Yes)
+  - `resizable:` lets the person resize the window. `window_width:` and `window_height:` follow it.
   - input: `mouse_x:`, `mouse_y:`, `mouse_down: button`, `clicked: button` (left by default), `scroll:`, `typed:`,
     `key_down: key`, `key_pressed: key` (keys: letters, digits, space, enter, escape, backspace, tab, delete, up, down,
     left, right, shift, ctrl, alt)
