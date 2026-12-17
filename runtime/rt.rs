@@ -1,0 +1,1404 @@
+// Rhyst runtime: freestanding (no libc), x86_64. Direct syscalls on Linux; on Windows the same calls go through win.rs.
+#![no_std]
+#![no_main]
+#![allow(static_mut_refs, clippy::missing_safety_doc)]
+extern crate alloc;
+use alloc::{collections::BTreeMap, format, string::String, string::ToString, vec::Vec};
+use core::alloc::{GlobalAlloc, Layout};
+use core::arch::{asm, global_asm};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
+
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win::sys;
+#[cfg(not(windows))]
+unsafe fn sys(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) -> isize {
+    let r: isize;
+    asm!("syscall", inlateout("rax") n as isize => r, in("rdi") a, in("rsi") b, in("rdx") c,
+         in("r10") d, in("r8") e, in("r9") f, out("rcx") _, out("r11") _);
+    r
+}
+unsafe fn mmap(len: usize) -> usize {
+    let p = sys(9, 0, len, 3, 0x22, usize::MAX, 0);
+    if p < 0 { die("out of memory") }
+    p as usize
+}
+unsafe fn out(fd: usize, mut b: &[u8]) {
+    while !b.is_empty() {
+        let n = sys(1, fd, b.as_ptr() as usize, b.len(), 0, 0, 0);
+        if n <= 0 { return }
+        b = &b[n as usize..];
+    }
+}
+fn die(msg: &str) -> ! {
+    unsafe {
+        out(2, b"error: "); out(2, msg.as_bytes()); out(2, b"\n");
+        sys(231, 1, 0, 0, 0, 0, 0);
+    }
+    loop {}
+}
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! { die("internal runtime error") }
+#[no_mangle] pub extern "C" fn rust_eh_personality() {}
+#[no_mangle] pub extern "C" fn _Unwind_Resume() -> ! { die("unwind") }
+#[no_mangle] pub unsafe extern "C" fn memcpy(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
+    asm!("rep movsb", inout("rdi") d => _, inout("rsi") s => _, inout("rcx") n => _); d
+}
+#[no_mangle] pub unsafe extern "C" fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
+    if (d as usize) <= s as usize { return memcpy(d, s, n) }
+    let mut i = n;
+    while i > 0 { i -= 1; core::ptr::write_volatile(d.add(i), *s.add(i)) }
+    d
+}
+#[no_mangle] pub unsafe extern "C" fn memset(d: *mut u8, c: i32, n: usize) -> *mut u8 {
+    asm!("rep stosb", inout("rdi") d => _, inout("rcx") n => _, in("al") c as u8); d
+}
+#[no_mangle] pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+    for i in 0..n {
+        let (x, y) = (core::ptr::read_volatile(a.add(i)), core::ptr::read_volatile(b.add(i)));
+        if x != y { return x as i32 - y as i32 }
+    }
+    0
+}
+#[no_mangle] pub unsafe extern "C" fn bcmp(a: *const u8, b: *const u8, n: usize) -> i32 { memcmp(a, b, n) }
+#[no_mangle] pub unsafe extern "C" fn strlen(a: *const u8) -> usize {
+    let mut n = 0;
+    while core::ptr::read_volatile(a.add(n)) != 0 { n += 1 }
+    n
+}
+
+// Allocator for the runtime's own temporaries (not Rhyst values).
+struct Heap;
+static HEAP_LOCK: AtomicBool = AtomicBool::new(false);
+static mut BINS: [usize; 13] = [0; 13];
+fn bin(l: &Layout) -> usize { l.size().max(l.align()).max(16).next_power_of_two() }
+unsafe impl GlobalAlloc for Heap {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        let s = bin(&l);
+        if s > 65536 { return mmap(s) as *mut u8 }
+        while HEAP_LOCK.swap(true, SeqCst) { core::hint::spin_loop() }
+        let b = &mut BINS[s.trailing_zeros() as usize - 4];
+        if *b == 0 {
+            let c = mmap(262144);
+            for p in (c..c + 262144).step_by(s) { *(p as *mut usize) = *b; *b = p }
+        }
+        let p = *b;
+        *b = *(p as *const usize);
+        HEAP_LOCK.store(false, SeqCst);
+        p as *mut u8
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        let s = bin(&l);
+        if s > 65536 { sys(11, p as usize, s, 0, 0, 0, 0); return }
+        while HEAP_LOCK.swap(true, SeqCst) { core::hint::spin_loop() }
+        let b = &mut BINS[s.trailing_zeros() as usize - 4];
+        *(p as *mut usize) = *b; *b = p as usize;
+        HEAP_LOCK.store(false, SeqCst);
+    }
+}
+#[global_allocator] static A: Heap = Heap;
+
+// ---- values ----
+type V = u64;
+const NONE: V = 2; const FALSE: V = 4; const TRUE: V = 6;
+const STR: u64 = 1; const DEC: u64 = 2; const LIST: u64 = 3; const MAP: u64 = 4;
+const REC: u64 = 5; const FAIL: u64 = 6; const CHAN: u64 = 7; const BUF: u64 = 8;
+// Header of an object the compiler freed. It stays in `objs` until the next sweep.
+const FREED: u64 = 0xff;
+const IMAX: i128 = (1 << 62) - 1;
+const IMIN: i128 = -(1 << 62);
+
+#[repr(C)]
+pub struct Ctx {
+    rt: usize, globals: *mut V, loc: V, limit: usize, bail: usize, // offsets used by generated code
+    top: usize, nglobals: usize,
+    // Stack to unwind to on an error, while running loop passes ahead of their turn.
+    speculating: usize,
+    objs: Vec<usize>, free: [Vec<usize>; 8], since: usize, threshold: usize,
+}
+fn is_int(v: V) -> bool { v & 1 == 1 }
+fn int(i: i64) -> V { ((i << 1) | 1) as u64 }
+fn un(v: V) -> i64 { (v as i64) >> 1 }
+fn b(x: bool) -> V { if x { TRUE } else { FALSE } }
+unsafe fn kind(v: V) -> u64 { if v & 1 == 1 || v < 4096 { 0 } else { *(v as *const u64) } }
+unsafe fn w(v: V, i: usize) -> u64 { *(v as *const u64).add(2 + i) }
+unsafe fn setw(v: V, i: usize, x: u64) { *(v as *mut u64).add(2 + i) = x }
+
+impl Ctx {
+    unsafe fn new(globals: *mut V, n: usize, top: usize, limit: usize) -> Ctx {
+        Ctx { rt: rt as usize, globals, loc: 0, limit, bail: 0, top, nglobals: n, speculating: 0,
+              objs: Vec::new(), free: Default::default(), since: 0, threshold: 8 << 20 }
+    }
+    unsafe fn alloc(&mut self, k: u64, words: usize) -> V {
+        let bytes = ((words + 2) * 8 + 15) & !15;
+        if self.since > self.threshold { self.gc() }
+        let size = if bytes <= 4096 { bytes.next_power_of_two().max(32) } else { (bytes + 4095) & !4095 };
+        self.since += size;
+        let p = if size <= 4096 {
+            let c = size.trailing_zeros() as usize - 5;
+            if self.free[c].is_empty() {
+                let chunk = mmap(1 << 18);
+                for q in (chunk..chunk + (1 << 18)).step_by(size) { self.free[c].push(q) }
+            }
+            self.free[c].pop().unwrap()
+        } else { mmap(size) };
+        let listed = *(p as *const u64) == FREED;
+        memset(p as *mut u8, 0, size);
+        *(p as *mut u64) = k;
+        *(p as *mut u64).add(1) = size as u64;
+        if !listed { self.objs.push(p) }
+        p as V
+    }
+    /// Releases a temporary at the point where the compiler knows it died.
+    unsafe fn release(&mut self, v: V) {
+        let k = kind(v);
+        if k != STR && k != DEC { return }
+        let size = *(v as *const usize).add(1);
+        if size > 4096 { return }
+        *(v as *mut u64) = FREED;
+        self.free[size.trailing_zeros() as usize - 5].push(v as usize);
+        self.since = self.since.saturating_sub(size);
+    }
+    #[inline(never)]
+    unsafe fn gc(&mut self) {
+        let mut regs = [0usize; 8];
+        asm!("mov [{p}], rbx", "mov [{p}+8], rbp", "mov [{p}+16], r12", "mov [{p}+24], r13",
+             "mov [{p}+32], r14", "mov [{p}+40], r15", "mov [{p}+48], rdi", "mov [{p}+56], rsi", p = in(reg) regs.as_mut_ptr());
+        let sp: usize;
+        asm!("mov {}, rsp", out(reg) sp);
+        self.objs.sort_unstable();
+        let mut marked: Vec<bool> = alloc::vec![false; self.objs.len()];
+        let mut work: Vec<usize> = Vec::new();
+        work.extend_from_slice(&regs);
+        let mut p = sp & !7;
+        while p < self.top { work.push(*(p as *const usize)); p += 8 }
+        for i in 0..self.nglobals { work.push(*self.globals.add(i) as usize) }
+        while let Some(x) = work.pop() {
+            let i = self.objs.partition_point(|&o| o <= x);
+            if i == 0 { continue }
+            let o = self.objs[i - 1];
+            let size = *(o as *const usize).add(1);
+            if x >= o + size || marked[i - 1] { continue }
+            marked[i - 1] = true;
+            let k = *(o as *const u64);
+            if k == STR || k == DEC || k == CHAN { continue }
+            for j in 2..size / 8 { work.push(*(o as *const usize).add(j)) }
+        }
+        let mut live = 0;
+        let mut i = 0;
+        let free = &mut self.free;
+        self.objs.retain(|&o| {
+            let keep = marked[i]; i += 1;
+            let size = *(o as *const usize).add(1);
+            if *(o as *const u64) == FREED {
+                // Already on a free list.
+                if !keep { *(o as *mut u64) = 0 }
+                return keep
+            }
+            if keep { live += size }
+            else if size <= 4096 { free[size.trailing_zeros() as usize - 5].push(o) }
+            else { sys(11, o, size, 0, 0, 0, 0); }
+            keep
+        });
+        self.since = 0;
+        self.threshold = live.max(8 << 20);
+    }
+    unsafe fn str(&mut self, s: &str) -> V {
+        let v = self.alloc(STR, 1 + (s.len() + 7) / 8);
+        setw(v, 0, s.len() as u64);
+        memcpy((v as *mut u8).add(24), s.as_ptr(), s.len());
+        v
+    }
+    unsafe fn list(&mut self, items: &[V]) -> V {
+        let cap = items.len().max(4);
+        let buf = self.alloc(BUF, cap);
+        for (i, x) in items.iter().enumerate() { setw(buf, i, *x) }
+        let l = self.alloc(LIST, 3);
+        setw(l, 0, items.len() as u64); setw(l, 1, cap as u64); setw(l, 2, buf);
+        l
+    }
+    unsafe fn push(&mut self, l: V, x: V) {
+        let (n, cap) = (w(l, 0) as usize, w(l, 1) as usize);
+        if n == cap {
+            let nb = self.alloc(BUF, cap * 2);
+            for i in 0..n { setw(nb, i, w(w(l, 2), i)) }
+            setw(l, 2, nb); setw(l, 1, cap as u64 * 2);
+        }
+        setw(w(l, 2), n, x); setw(l, 0, n as u64 + 1);
+    }
+    /// A deep copy of the lists, maps and records in `v`, marked read-only. What is already frozen is shared.
+    unsafe fn freeze(&mut self, v: V, seen: &mut BTreeMap<V, V>) -> V {
+        let k = kind(v);
+        if !matches!(k, LIST | MAP | REC) || is_frozen(v) { return v }
+        if let Some(&done) = seen.get(&v) { return done }
+        if k == REC {
+            // A record is frozen when its field list is.
+            let new = self.alloc(REC, 3);
+            seen.insert(v, new);
+            setw(new, 0, w(v, 0)); setw(new, 1, w(v, 1));
+            let f = self.freeze(w(v, 2), seen); setw(new, 2, f);
+            return new
+        }
+        let new = if k == LIST { self.list(items(v)) } else { self.alloc(MAP, 4) };
+        seen.insert(v, new);
+        if k == LIST {
+            for i in 0..items(new).len() { let x = self.freeze(items(new)[i], seen); setw(w(new, 2), i, x) }
+        } else {
+            for i in 0..2 { let x = self.freeze(w(v, i), seen); setw(new, i, x) }
+            self.reindex(new);
+        }
+        setw(new, 3, 1);
+        new
+    }
+    unsafe fn err(&self, msg: &str) -> ! {
+        // Which error is reported is decided by rerunning the loop in order.
+        if self.speculating != 0 { give_up(self.speculating) }
+        if self.loc != 0 { die(&format!("{}\n  --> {}", msg, s(self.loc))) }
+        die(msg)
+    }
+    unsafe fn dec(&mut self, m: i128, scale: u32) -> V {
+        let v = self.alloc(DEC, 3);
+        setw(v, 0, m as u64); setw(v, 1, (m >> 64) as u64); setw(v, 2, scale as u64);
+        v
+    }
+    unsafe fn num(&mut self, m: i128, mut scale: u32) -> V {
+        let mut m = m;
+        if let Ok(mut small) = i64::try_from(m) {
+            // 128-bit division is a library call, so trim trailing zeros in 64 bits when possible.
+            while scale > 0 && small % 10 == 0 { small /= 10; scale -= 1 }
+            m = small as i128;
+        }
+        while scale > 0 && m % 10 == 0 { m /= 10; scale -= 1 }
+        if scale == 0 {
+            if m > IMAX || m < IMIN { self.err("integer overflow") }
+            int(m as i64)
+        } else { self.dec(m, scale) }
+    }
+    unsafe fn map(&mut self) -> V {
+        let (k, v) = (self.list(&[]), self.list(&[]));
+        let m = self.alloc(MAP, 4);
+        setw(m, 0, k); setw(m, 1, v);
+        m
+    }
+    unsafe fn put(&mut self, m: V, key: V, val: V) {
+        if let Some(i) = mfind(m, key) { return setw(w(w(m, 1), 2), i, val) }
+        self.push(w(m, 0), key); self.push(w(m, 1), val);
+        let (n, idx) = (items(w(m, 0)).len(), w(m, 2));
+        if idx != 0 && n * 2 <= w(idx, 0) as usize { index_add(idx, key, n - 1) } else { self.reindex(m) }
+    }
+    /// Small maps are scanned. Larger ones get an open-addressed table of key positions in word 2.
+    unsafe fn reindex(&mut self, m: V) {
+        let n = items(w(m, 0)).len();
+        if n <= 8 { return }
+        let cap = (n * 2).next_power_of_two();
+        let idx = self.alloc(BUF, cap + 1);
+        setw(idx, 0, cap as u64);
+        for (i, k) in items(w(m, 0)).iter().enumerate() { index_add(idx, *k, i) }
+        setw(m, 2, idx);
+    }
+    unsafe fn fail(&mut self, msg: &str) -> V {
+        let t = self.str(msg);
+        let f = self.alloc(FAIL, 1);
+        setw(f, 0, t);
+        f
+    }
+}
+unsafe fn s<'a>(v: V) -> &'a str {
+    core::str::from_utf8_unchecked(core::slice::from_raw_parts((v as *const u8).add(24), w(v, 0) as usize))
+}
+unsafe fn items<'a>(l: V) -> &'a [V] {
+    core::slice::from_raw_parts((w(l, 2) as *const V).add(2), w(l, 0) as usize)
+}
+unsafe fn find(l: V, key: V) -> Option<usize> { items(l).iter().position(|&x| eq(x, key)) }
+static mut SEED: u64 = 0;
+/// Values that are `eq` must hash the same. Mutable keys (lists, maps, records) hash by kind only.
+unsafe fn hash(v: V) -> u64 {
+    let k = kind(v);
+    let mut h = SEED ^ match k {
+        0 => v,
+        STR => s(v).bytes().fold(SEED ^ 0xcbf29ce484222325, |h, x| (h ^ x as u64).wrapping_mul(0x100000001b3)),
+        DEC => w(v, 0) ^ w(v, 1).rotate_left(21) ^ w(v, 2).rotate_left(42),
+        _ => k,
+    };
+    h = (h ^ h >> 33).wrapping_mul(0xff51afd7ed558ccd);
+    h ^ h >> 33
+}
+unsafe fn index_add(idx: V, key: V, pos: usize) {
+    let mask = w(idx, 0) as usize - 1;
+    let mut j = hash(key) as usize & mask;
+    while w(idx, j + 1) != 0 { j = (j + 1) & mask }
+    setw(idx, j + 1, int(pos as i64));
+}
+unsafe fn mfind(m: V, key: V) -> Option<usize> {
+    let idx = w(m, 2);
+    if idx == 0 { return find(w(m, 0), key) }
+    let mask = w(idx, 0) as usize - 1;
+    let keys = items(w(m, 0));
+    let mut j = hash(key) as usize & mask;
+    loop {
+        let slot = w(idx, j + 1);
+        if slot == 0 { return None }
+        let i = un(slot) as usize;
+        if eq(keys[i], key) { return Some(i) }
+        j = (j + 1) & mask;
+    }
+}
+
+fn parse_num(t: &str) -> Option<(i128, u32)> {
+    let t = t.trim();
+    let (neg, body) = match t.strip_prefix('-') { Some(r) => (true, r), None => (false, t) };
+    let (mut m, mut scale, mut dot, mut any) = (0i128, 0u32, false, false);
+    for c in body.bytes() {
+        match c {
+            b'0'..=b'9' => {
+                m = m.checked_mul(10)?.checked_add((c - b'0') as i128)?;
+                any = true;
+                if dot { scale += 1 }
+            }
+            b'.' if !dot => dot = true,
+            _ => return None,
+        }
+    }
+    if !any || scale > 36 { return None }
+    Some((if neg { -m } else { m }, scale))
+}
+unsafe fn as_num(v: V) -> Option<(i128, u32)> {
+    if is_int(v) { return Some((un(v) as i128, 0)) }
+    if kind(v) == DEC { return Some((w(v, 0) as i128 | (w(v, 1) as i128) << 64, w(v, 2) as u32)) }
+    None
+}
+fn align(c: &Ctx, a: (i128, u32), b: (i128, u32)) -> (i128, i128, u32) {
+    let sc = a.1.max(b.1);
+    let up = |x: (i128, u32)| 10i128.checked_pow(sc - x.1).and_then(|p| x.0.checked_mul(p));
+    match (up(a), up(b)) { (Some(x), Some(y)) => (x, y, sc), _ => unsafe { c.err("number overflow") } }
+}
+unsafe fn eq(a: V, b: V) -> bool {
+    if a == b { return true }
+    match (kind(a), kind(b)) {
+        (STR, STR) => s(a) == s(b),
+        (DEC, DEC) => as_num(a) == as_num(b),
+        (LIST, LIST) => items(a).len() == items(b).len() && items(a).iter().zip(items(b)).all(|(x, y)| eq(*x, *y)),
+        (MAP, MAP) => items(w(a, 0)).len() == items(w(b, 0)).len() && items(w(a, 0)).iter().enumerate()
+            .all(|(i, k)| mfind(b, *k).map_or(false, |j| eq(items(w(a, 1))[i], items(w(b, 1))[j]))),
+        (REC, REC) => s(w(a, 0)) == s(w(b, 0)) && eq(w(a, 2), w(b, 2)),
+        _ => false,
+    }
+}
+unsafe fn show(v: V, o: &mut String, quote: bool) {
+    if is_int(v) { o.push_str(&un(v).to_string()); return }
+    match v { NONE => return o.push_str("none"), TRUE => return o.push_str("true"), FALSE => return o.push_str("false"), _ => {} }
+    match kind(v) {
+        STR => if quote { o.push('"'); o.push_str(s(v)); o.push('"') } else { o.push_str(s(v)) },
+        DEC => {
+            let (m, sc) = as_num(v).unwrap();
+            let p = 10u128.pow(sc);
+            if m < 0 { o.push('-') }
+            o.push_str(&format!("{}.{:0w$}", m.unsigned_abs() / p, m.unsigned_abs() % p, w = sc as usize));
+        }
+        LIST => {
+            o.push('[');
+            for (i, x) in items(v).iter().enumerate() { if i > 0 { o.push_str(", ") } show(*x, o, true) }
+            o.push(']');
+        }
+        MAP => {
+            o.push('{');
+            for (i, k) in items(w(v, 0)).iter().enumerate() {
+                if i > 0 { o.push_str(", ") }
+                show(*k, o, false); o.push_str(": "); show(items(w(v, 1))[i], o, true)
+            }
+            o.push('}');
+        }
+        REC => {
+            o.push_str(s(w(v, 0)));
+            let f = items(w(v, 2));
+            if !f.is_empty() {
+                o.push('(');
+                for (i, (n, x)) in s(w(v, 1)).split(',').zip(f).enumerate() {
+                    if i > 0 { o.push_str(", ") }
+                    o.push_str(n); o.push_str(": "); show(*x, o, true)
+                }
+                o.push(')');
+            }
+        }
+        FAIL => { o.push_str("fail: "); show(w(v, 0), o, false) }
+        CHAN => o.push_str("channel"),
+        _ => o.push('?'),
+    }
+}
+unsafe fn text(v: V) -> String { let mut o = String::new(); show(v, &mut o, false); o }
+unsafe fn cat(c: &mut Ctx, a: V, b: V) -> V {
+    // Text is used in place and ints are formatted on the stack, so the result is the only allocation.
+    let mut ba = [0u8; 24];
+    let mut bb = [0u8; 24];
+    let (ha, hb);
+    let x: &str = match piece(a, &mut ba) { Some(t) => t, None => { ha = text(a); &ha } };
+    let y: &str = match piece(b, &mut bb) { Some(t) => t, None => { hb = text(b); &hb } };
+    let n = x.len() + y.len();
+    let v = c.alloc(STR, 1 + (n + 7) / 8);
+    setw(v, 0, n as u64);
+    memcpy((v as *mut u8).add(24), x.as_ptr(), x.len());
+    memcpy((v as *mut u8).add(24 + x.len()), y.as_ptr(), y.len());
+    v
+}
+unsafe fn piece<'a>(v: V, buf: &'a mut [u8; 24]) -> Option<&'a str> {
+    if is_int(v) {
+        let n = un(v);
+        let mut m = n.unsigned_abs();
+        let mut i = 24;
+        loop {
+            i -= 1;
+            buf[i] = b'0' + (m % 10) as u8;
+            m /= 10;
+            if m == 0 { break }
+        }
+        if n < 0 { i -= 1; buf[i] = b'-' }
+        return Some(core::str::from_utf8_unchecked(&buf[i..]));
+    }
+    if kind(v) == STR { Some(s(v)) } else { None }
+}
+unsafe fn type_name(v: V) -> &'static str {
+    if is_int(v) { return "int" }
+    match v { NONE => return "none", TRUE | FALSE => return "bool", _ => {} }
+    match kind(v) { STR => "text", DEC => "decimal", LIST => "list", MAP => "map", FAIL => "fail", CHAN => "channel", _ => "record" }
+}
+
+unsafe fn arith(c: &mut Ctx, op: usize, a: V, b: V) -> V {
+    let conv = |v: V| if kind(v) == STR && op == 0 { parse_num(s(v)) } else { as_num(v) };
+    let (x, y) = match (conv(a), conv(b)) {
+        (Some(x), Some(y)) => (x, y),
+        _ => {
+            if op == 0 && (kind(a) == STR || kind(b) == STR) && kind(a) != FAIL && kind(b) != FAIL {
+                let t = text(a) + &text(b);
+                return c.str(&t);
+            }
+            for v in [a, b] { if kind(v) == FAIL { c.err(&format!("unhandled {}", text(v))) } }
+            c.err(&format!("can't do math on {} and {}", type_name(a), type_name(b)))
+        }
+    };
+    let r = match op {
+        0 | 1 => { let (p, q, sc) = align(c, x, y); (if op == 0 { p.checked_add(q) } else { p.checked_sub(q) }, sc) }
+        2 => (x.0.checked_mul(y.0), x.1 + y.1),
+        3 => {
+            if y.0 == 0 { c.err("division by zero") }
+            // Exact where possible, otherwise up to 18 decimal places.
+            let (mut p, q, _) = align(c, x, y);
+            let mut sc = 0;
+            while p % q != 0 && sc < 18 {
+                match p.checked_mul(10) { Some(n) => { p = n; sc += 1 } None => break }
+            }
+            (Some(p / q), sc)
+        }
+        _ => {
+            if y.0 == 0 { c.err("division by zero") }
+            let (p, q, sc) = align(c, x, y); (p.checked_rem(q), sc)
+        }
+    };
+    match r.0 { Some(m) => c.num(m, r.1), None => c.err("number overflow") }
+}
+unsafe fn compare(c: &Ctx, a: V, b: V) -> core::cmp::Ordering {
+    if kind(a) == STR && kind(b) == STR { return s(a).cmp(s(b)) }
+    match (as_num(a), as_num(b)) {
+        (Some(x), Some(y)) => { let (p, q, _) = align(c, x, y); p.cmp(&q) }
+        _ => c.err(&format!("can't compare {} with {}", type_name(a), type_name(b))),
+    }
+}
+
+// ---- threads and channels ----
+static LOCK: AtomicBool = AtomicBool::new(false);
+static SEQ: AtomicU32 = AtomicU32::new(0);
+static mut QUEUES: Vec<alloc::collections::VecDeque<Vec<u8>>> = Vec::new();
+static mut LIVE: usize = 1;
+static mut WAITING: usize = 0;
+static TASKS: AtomicU32 = AtomicU32::new(0);
+fn lock() { while LOCK.swap(true, SeqCst) { core::hint::spin_loop() } }
+fn unlock() { LOCK.store(false, SeqCst) }
+fn wake() {
+    SEQ.fetch_add(1, SeqCst);
+    unsafe { sys(202, &SEQ as *const _ as usize, 1, i32::MAX as usize, 0, 0, 0); }
+}
+unsafe fn pack(c: &Ctx, v: V, o: &mut Vec<u8>) {
+    let k = kind(v);
+    o.push(k as u8);
+    match k {
+        0 => o.extend_from_slice(&v.to_le_bytes()),
+        STR => { o.extend_from_slice(&w(v, 0).to_le_bytes()); o.extend_from_slice(s(v).as_bytes()) }
+        DEC => for i in 0..3 { o.extend_from_slice(&w(v, i).to_le_bytes()) },
+        CHAN => o.extend_from_slice(&w(v, 0).to_le_bytes()),
+        LIST => { o.push(w(v, 3) as u8); o.extend_from_slice(&w(v, 0).to_le_bytes()); for x in items(v) { pack(c, *x, o) } }
+        MAP => { o.push(w(v, 3) as u8); pack(c, w(v, 0), o); pack(c, w(v, 1), o) }
+        REC => for i in 0..3 { pack(c, w(v, i), o) },
+        FAIL => pack(c, w(v, 0), o),
+        _ => c.err("this value can't be sent to another task"),
+    }
+}
+unsafe fn unpack(c: &mut Ctx, d: &mut &[u8]) -> V {
+    let k = d[0] as u64;
+    *d = &d[1..];
+    let mut word = |d: &mut &[u8]| { let x = u64::from_le_bytes(d[..8].try_into().unwrap()); *d = &d[8..]; x };
+    match k {
+        0 => word(d),
+        STR => { let n = word(d) as usize; let v = c.str(core::str::from_utf8_unchecked(&d[..n])); *d = &d[n..]; v }
+        DEC => { let (a, b, e) = (word(d), word(d), word(d)); c.dec(a as i128 | (b as i128) << 64, e as u32) }
+        CHAN => { let v = c.alloc(CHAN, 1); setw(v, 0, word(d)); v }
+        LIST => {
+            let frozen = d[0] as u64; *d = &d[1..];
+            let n = word(d); let l = c.list(&[]);
+            for _ in 0..n { let x = unpack(c, d); c.push(l, x) }
+            setw(l, 3, frozen); l
+        }
+        MAP => {
+            let frozen = d[0] as u64; *d = &d[1..];
+            let (a, b) = (unpack(c, d), unpack(c, d));
+            let m = c.alloc(MAP, 4); setw(m, 0, a); setw(m, 1, b); setw(m, 3, frozen); c.reindex(m); m
+        }
+        REC => { let (a, b, e) = (unpack(c, d), unpack(c, d), unpack(c, d)); let r = c.alloc(REC, 3); setw(r, 0, a); setw(r, 1, b); setw(r, 2, e); r }
+        _ => { let m = unpack(c, d); let f = c.alloc(FAIL, 1); setw(f, 0, m); f }
+    }
+}
+struct Task { code: usize, globals: usize, nglobals: usize, args: Vec<u8>, n: usize, stack: usize }
+const STACK: usize = 256 << 20;
+#[cfg(windows)]
+global_asm!(
+    // enter(ctx, code, args, unused) -> value. Threads are created with their full stack already.
+    ".globl enter", "enter:",
+    "push rbp", "mov rbp, rsp", "push rbx", "push r12", "push r13", "push r14", "push r15", "sub rsp, 8",
+    "mov r15, rdi", "call rsi",
+    "lea rsp, [rbp-40]", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp", "ret",
+);
+#[cfg(windows)]
+unsafe fn clone_task(_stack_top: usize, task: *mut Task) -> isize {
+    unsafe extern "sysv64" fn go(t: usize) { task_main(t as *mut Task) }
+    win::spawn(go, task as usize, 0)
+}
+#[cfg(not(windows))]
+global_asm!(
+    ".globl _start", "_start:", "mov rdi, rsp", "and rsp, -16", "call start_rs", "ud2",
+    // enter(ctx, code, args, new_stack_top) -> value
+    ".globl enter", "enter:",
+    "push rbp", "mov rbp, rsp", "push rbx", "push r12", "push r13", "push r14", "push r15", "sub rsp, 8",
+    "mov r15, rdi", "test rcx, rcx", "jz 2f", "mov rsp, rcx", "2:", "call rsi",
+    "lea rsp, [rbp-40]", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp", "ret",
+    // clone_task(stack_top, task) starts a thread that calls task_main(task)
+    ".globl clone_task", "clone_task:",
+    "sub rdi, 16", "mov [rdi], rsi", "mov rax, 56", "mov rsi, rdi", "mov rdi, 0x50f00",
+    "xor edx, edx", "xor r10d, r10d", "xor r8d, r8d", "syscall",
+    "test rax, rax", "jnz 3f", "pop rdi", "add rsp, 8", "call task_main", "ud2", "3:", "ret",
+);
+extern "sysv64" {
+    fn enter(ctx: *mut Ctx, code: usize, args: *const V, stack: usize) -> V;
+    #[cfg(not(windows))]
+    fn clone_task(stack_top: usize, task: *mut Task) -> isize;
+}
+#[no_mangle]
+unsafe extern "sysv64" fn task_main(t: *mut Task) -> ! {
+    let t = alloc::boxed::Box::from_raw(t);
+    let marker = 0u8;
+    let (top, limit) = if cfg!(windows) {
+        let here = &marker as *const u8 as usize;
+        (here + 4096, here - (STACK - (2 << 20)))
+    } else { (t.stack + STACK, t.stack + (1 << 20)) };
+    let mut c = Ctx::new(t.globals as *mut V, t.nglobals, top, limit);
+    let mut d = &t.args[..];
+    // Arguments live in a heap list so the collector can see them.
+    let l = c.list(&[]);
+    for _ in 0..t.n { let x = unpack(&mut c, &mut d); c.push(l, x) }
+    let mut args: Vec<V> = items(l).to_vec();
+    args.reverse();
+    let keep = l;
+    let r = enter(&mut c, t.code, args.as_ptr(), 0);
+    core::hint::black_box(keep);
+    if kind(r) == FAIL { c.err(&format!("task failed: {}", text(w(r, 0)))) }
+    lock(); LIVE -= 1; unlock(); wake();
+    TASKS.fetch_sub(1, SeqCst);
+    // The stack is leaked on purpose: a thread can't unmap the stack it is running on.
+    sys(60, 0, 0, 0, 0, 0, 0);
+    loop {}
+}
+static mut ARGV: usize = 0;
+#[cfg(not(windows))]
+#[no_mangle]
+unsafe extern "C" fn start_rs(sp: usize) -> ! {
+    ARGV = sp;
+    SEED = random();
+    let fd = sys(2, b"/proc/self/exe\0".as_ptr() as usize, 0, 0, 0, 0, 0);
+    if fd < 0 { die("can't open own executable") }
+    let size = sys(8, fd as usize, 0, 2, 0, 0, 0) as usize;
+    let mut t = [0u64; 4];
+    sys(17, fd as usize, t.as_mut_ptr() as usize, 32, size - 32, 0, 0);
+    if t[3] != 0x5453594852 { die("no Rhyst program attached to this runtime") }
+    let p = sys(9, 0x10000000, t[1] as usize, 5, 0x100002, fd as usize, t[0] as usize);
+    if p != 0x10000000 { die("can't map program code") }
+    run_program(t[2] as usize)
+}
+unsafe fn run_program(n: usize) -> ! {
+    let globals = mmap(n * 8 + 8) as *mut V;
+    for i in 0..n { *globals.add(i) = NONE }
+    let marker = 0u8;
+    let (stack, top, limit) = if cfg!(windows) {
+        let here = &marker as *const u8 as usize;
+        (0, here + 4096, here - (STACK - (2 << 20)))
+    } else {
+        let s = mmap(STACK);
+        (s + STACK, s + STACK, s + (1 << 20))
+    };
+    let mut c = Ctx::new(globals, n, top, limit);
+    enter(&mut c, 0x10000000, core::ptr::null(), stack);
+    loop {
+        let left = TASKS.load(SeqCst);
+        if left == 0 { break }
+        let seq = SEQ.load(SeqCst);
+        lock(); let stuck = WAITING > 0 && WAITING == LIVE - 1; unlock();
+        if stuck { die("deadlock: every remaining task is waiting on receive:") }
+        let ts = [0u64, 50_000_000];
+        sys(202, &SEQ as *const _ as usize, 0, seq as usize, ts.as_ptr() as usize, 0, 0);
+    }
+    sys(231, 0, 0, 0, 0, 0, 0);
+    loop {}
+}
+
+// ---- loops split across cores, and vectorised loops ----
+#[cfg(windows)]
+unsafe fn clone_worker(_stack_top: usize, job: *const Job, tid: *const AtomicU32) -> isize {
+    unsafe extern "sysv64" fn go(j: usize) { par_main(j as *const Job) }
+    win::spawn(go, job as usize, tid as usize)
+}
+global_asm!(
+    // run_chunk(ctx, code, buf) -> 0, or 1 if the code bailed out
+    ".globl run_chunk", "run_chunk:",
+    "push rbp", "push rbx", "push r12", "push r13", "push r14", "push r15",
+    "mov r15, rdi", "lea rax, [rip + 4f]", "push rax", "mov [r15 + 32], rsp", "mov [r15 + {spec}], rsp",
+    "mov rdi, rdx", "call rsi", "add rsp, 8", "xor eax, eax", "jmp 5f",
+    "4:", "mov eax, 1",
+    "5:", "mov qword ptr [r15 + {spec}], 0", "pop r15", "pop r14", "pop r13", "pop r12", "pop rbx", "pop rbp", "ret",
+    // clone_worker(stack_top, job, tid): a thread running par_main(job); the kernel zeroes *tid when it has exited
+    ".globl give_up", "give_up:", "mov rsp, rdi", "ret",
+    spec = const core::mem::offset_of!(Ctx, speculating),
+);
+#[cfg(not(windows))]
+global_asm!(
+    ".globl clone_worker", "clone_worker:",
+    "sub rdi, 16", "mov [rdi], rsi", "mov r10, rdx", "mov rax, 56", "mov rsi, rdi", "mov rdi, 0x350f00",
+    "xor r8d, r8d", "syscall",
+    "test rax, rax", "jnz 6f", "pop rdi", "add rsp, 8", "call par_main",
+    "xor edi, edi", "mov eax, 60", "syscall", "6:", "ret",
+);
+extern "sysv64" {
+    fn give_up(stack: usize) -> !;
+    fn run_chunk(ctx: *mut Ctx, code: usize, buf: *mut V) -> usize;
+    #[cfg(not(windows))]
+    fn clone_worker(stack_top: usize, job: *const Job, tid: *const AtomicU32) -> isize;
+}
+struct Job {
+    code: usize, vals: Vec<V>, globals: usize, nglobals: usize,
+    next: core::sync::atomic::AtomicI64, end: i64, block: i64,
+    total: core::sync::atomic::AtomicI64, failed: AtomicBool,
+}
+static PARALLEL: AtomicBool = AtomicBool::new(false);
+/// Sum of the loop's terms for lo..=hi, or None if the compiled code bailed out.
+unsafe fn chunk(ctx: *mut Ctx, code: usize, vals: &[V], lo: i64, hi: i64) -> Option<i64> {
+    let mut buf = vals.to_vec();
+    buf[0] = int(lo); buf[1] = int(hi); buf[2] = int(0);
+    if run_chunk(ctx, code, buf.as_mut_ptr()) != 0 { return None }
+    Some(un(buf[2]))
+}
+unsafe fn work(ctx: *mut Ctx, job: &Job) {
+    loop {
+        let start = job.next.fetch_add(job.block, SeqCst);
+        if start >= job.end || job.failed.load(SeqCst) { return }
+        let ok = chunk(ctx, job.code, &job.vals, start, (start + job.block).min(job.end) - 1)
+            .map_or(false, |part| job.total.fetch_update(SeqCst, SeqCst, |t| t.checked_add(part)).is_ok());
+        if !ok { job.failed.store(true, SeqCst); return }
+    }
+}
+#[no_mangle]
+unsafe extern "sysv64" fn par_main(job: *const Job) {
+    let marker = 0u8;
+    let here = &marker as *const u8 as usize;
+    let mut c = Ctx::new((*job).globals as *mut V, (*job).nglobals, here, here - (STACK - (2 << 20)));
+    work(&mut c, &*job);
+}
+/// acc + the loop's terms for lo..hi (hi excluded: the caller runs the last pass itself).
+/// Returns the untagged result, or 1 to say "run the loop normally".
+unsafe fn parallel(c: &mut Ctx, a: &[V]) -> V {
+    let (code, vals) = (a[0] as usize, &a[1..]);
+    let (lo, hi, acc) = (un(vals[0]), un(vals[1]), un(vals[2]));
+    if hi < lo { return 1 } // counting down
+    if hi == lo { return (acc << 1) as V }
+    let saved = c.bail;
+    let n = hi - lo;
+    let probe = (n / 512).max(1);
+    let t0 = clock(1);
+    let first = chunk(c, code, vals, lo, lo + probe - 1);
+    let t1 = clock(1);
+    let Some(mut sum) = first else { c.bail = saved; return 1 };
+    let spent = (t1.0 - t0.0) * 1_000_000_000 + t1.1 - t0.1;
+    let from = lo + probe;
+    let mut mask = [0u64; 16];
+    sys(204, 0, 128, mask.as_mut_ptr() as usize, 0, 0, 0);
+    let cores = (mask.iter().map(|m| m.count_ones()).sum::<u32>() as usize).min(16);
+    let projected = spent as i128 * (hi - from) as i128 / probe as i128;
+    let rest = if from >= hi {
+        Some(0)
+    } else if cores < 2 || projected < 15_000_000 || PARALLEL.swap(true, SeqCst) {
+        chunk(c, code, vals, from, hi - 1)
+    } else {
+        let job = alloc::boxed::Box::new(Job {
+            code, vals: vals.to_vec(), globals: c.globals as usize, nglobals: c.nglobals,
+            next: core::sync::atomic::AtomicI64::new(from), end: hi, block: ((hi - from) / (cores as i64 * 32)).max(1),
+            total: core::sync::atomic::AtomicI64::new(0), failed: AtomicBool::new(false),
+        });
+        let tids: Vec<AtomicU32> = (0..cores).map(|_| AtomicU32::new(1)).collect();
+        let mut stacks = Vec::new();
+        for tid in &tids {
+            let stack = if cfg!(windows) { 0 } else { mmap(STACK) };
+            if clone_worker(stack + STACK, &*job, tid) < 0 { tid.store(0, SeqCst) }
+            stacks.push(stack);
+        }
+        // This thread only waits: a later pass may never finish if an earlier one failed.
+        loop {
+            if job.failed.load(SeqCst) { break }
+            let Some((tid, v)) = tids.iter().map(|t| (t, t.load(SeqCst))).find(|t| t.1 != 0) else { break };
+            let pause = [0u64, 2_000_000];
+            sys(202, tid as *const _ as usize, 0, v as usize, pause.as_ptr() as usize, 0, 0);
+        }
+        if job.failed.load(SeqCst) {
+            // Workers may still be running, so what they use stays allocated. The caller reruns the
+            // loop in order, which reports the error.
+            core::mem::forget((job, tids));
+            None
+        } else {
+            if job.next.load(SeqCst) < job.end { work(c, &job) } // no thread could be started
+            for s in stacks.into_iter().filter(|s| *s != 0) { sys(11, s, STACK, 0, 0, 0, 0); }
+            PARALLEL.store(false, SeqCst);
+            if job.failed.load(SeqCst) { None } else { Some(job.total.load(SeqCst)) }
+        }
+    };
+    c.bail = saved;
+    let Some(rest) = rest else { return 1 };
+    sum = match sum.checked_add(rest) { Some(x) => x, None => return 1 };
+    match acc.checked_add(sum) {
+        Some(r) if r as i128 >= IMIN && r as i128 <= IMAX => (r << 1) as V,
+        _ => 1,
+    }
+}
+unsafe fn has_avx2() -> bool {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    if __cpuid(1).ecx & (1 << 27) == 0 || __cpuid_count(7, 0).ebx & (1 << 5) == 0 { return false }
+    let x: u32;
+    asm!("xgetbv", in("ecx") 0, out("eax") x, out("edx") _);
+    x & 6 == 6
+}
+#[target_feature(enable = "avx2")]
+unsafe fn modsum_avx2(k: i64, lo: i64, groups: i64, c: i64) -> i64 {
+    use core::arch::x86_64::*;
+    let at = |j: i64| (k as i128 * j as i128 % c as i128) as i64;
+    let mut r0 = _mm256_setr_epi64x(at(lo), at(lo + 1), at(lo + 2), at(lo + 3));
+    let mut r1 = _mm256_setr_epi64x(at(lo + 4), at(lo + 5), at(lo + 6), at(lo + 7));
+    let step = _mm256_set1_epi64x((k as i128 * 8 % c as i128) as i64);
+    let m = _mm256_set1_epi64x(c);
+    let top = _mm256_set1_epi64x(c - 1);
+    let mut s0 = _mm256_setzero_si256();
+    let mut s1 = _mm256_setzero_si256();
+    for _ in 0..groups {
+        s0 = _mm256_add_epi64(s0, r0);
+        s1 = _mm256_add_epi64(s1, r1);
+        r0 = _mm256_add_epi64(r0, step);
+        r1 = _mm256_add_epi64(r1, step);
+        r0 = _mm256_sub_epi64(r0, _mm256_and_si256(_mm256_cmpgt_epi64(r0, top), m));
+        r1 = _mm256_sub_epi64(r1, _mm256_and_si256(_mm256_cmpgt_epi64(r1, top), m));
+    }
+    let mut out = [0i64; 4];
+    _mm256_storeu_si256(out.as_mut_ptr() as *mut __m256i, _mm256_add_epi64(s0, s1));
+    out.iter().sum()
+}
+/// s + the sum of k*j % c for j in lo..hi (hi excluded). Untagged result, or 1 for "run it normally".
+unsafe fn modsum(a: &[V]) -> V {
+    let [lo, hi, k, s, c] = [un(a[0]), un(a[1]), un(a[2]), un(a[3]), un(a[4])];
+    let n = hi - lo;
+    if lo < 0 || k < 0 || n < 64 || n > 1 << 29 || k as i128 * hi as i128 > IMAX || !has_avx2() { return 1 }
+    let groups = n / 8;
+    let mut sum = modsum_avx2(k, lo, groups, c);
+    for j in lo + groups * 8..hi { sum += k * j % c }
+    match s.checked_add(sum) {
+        Some(r) if r as i128 >= IMIN && r as i128 <= IMAX => (r << 1) as V,
+        _ => 1,
+    }
+}
+
+// ---- json ----
+unsafe fn to_json(v: V, o: &mut String) {
+    let esc = |t: &str, o: &mut String| {
+        o.push('"');
+        for ch in t.chars() {
+            match ch {
+                '"' => o.push_str("\\\""), '\\' => o.push_str("\\\\"), '\n' => o.push_str("\\n"),
+                c if (c as u32) < 32 => o.push_str(&format!("\\u{:04x}", c as u32)),
+                c => o.push(c),
+            }
+        }
+        o.push('"');
+    };
+    match kind(v) {
+        STR => esc(s(v), o),
+        LIST => {
+            o.push('[');
+            for (i, x) in items(v).iter().enumerate() { if i > 0 { o.push(',') } to_json(*x, o) }
+            o.push(']');
+        }
+        MAP => {
+            o.push('{');
+            for (i, k) in items(w(v, 0)).iter().enumerate() {
+                if i > 0 { o.push(',') }
+                esc(&text(*k), o); o.push(':'); to_json(items(w(v, 1))[i], o)
+            }
+            o.push('}');
+        }
+        REC => {
+            o.push('{');
+            for (i, (n, x)) in s(w(v, 1)).split(',').zip(items(w(v, 2))).enumerate() {
+                if i > 0 { o.push(',') }
+                esc(n, o); o.push(':'); to_json(*x, o)
+            }
+            o.push('}');
+        }
+        _ if v == NONE => o.push_str("null"),
+        _ => show(v, o, false),
+    }
+}
+unsafe fn from_json(c: &mut Ctx, t: &[u8], i: &mut usize, depth: usize) -> Option<V> {
+    let ws = |i: &mut usize| while *i < t.len() && t[*i].is_ascii_whitespace() { *i += 1 };
+    ws(i);
+    if depth > 256 { return None }
+    match *t.get(*i)? {
+        b'"' => {
+            *i += 1;
+            let mut o: Vec<u8> = Vec::new();
+            loop {
+                let ch = *t.get(*i)?; *i += 1;
+                match ch {
+                    b'"' => break,
+                    b'\\' => {
+                        let e = *t.get(*i)?; *i += 1;
+                        match e {
+                            b'n' => o.push(10), b't' => o.push(9), b'r' => o.push(13),
+                            b'b' => o.push(8), b'f' => o.push(12),
+                            b'u' => {
+                                let h = core::str::from_utf8(t.get(*i..*i + 4)?).ok()?;
+                                let u = char::from_u32(u32::from_str_radix(h, 16).ok()?).unwrap_or('\u{fffd}');
+                                o.extend_from_slice(u.encode_utf8(&mut [0; 4]).as_bytes());
+                                *i += 4;
+                            }
+                            x => o.push(x),
+                        }
+                    }
+                    x => o.push(x),
+                }
+            }
+            Some(c.str(core::str::from_utf8(&o).ok()?))
+        }
+        b'[' => {
+            *i += 1;
+            let l = c.list(&[]);
+            loop {
+                ws(i);
+                if *t.get(*i)? == b']' { *i += 1; return Some(l) }
+                let x = from_json(c, t, i, depth + 1)?; c.push(l, x);
+                ws(i);
+                match *t.get(*i)? { b',' => *i += 1, b']' => {}, _ => return None }
+            }
+        }
+        b'{' => {
+            *i += 1;
+            let m = c.map();
+            loop {
+                ws(i);
+                if *t.get(*i)? == b'}' { *i += 1; return Some(m) }
+                let k = from_json(c, t, i, depth + 1)?;
+                ws(i);
+                if *t.get(*i)? != b':' { return None }
+                *i += 1;
+                let x = from_json(c, t, i, depth + 1)?; c.put(m, k, x);
+                ws(i);
+                match *t.get(*i)? { b',' => *i += 1, b'}' => {}, _ => return None }
+            }
+        }
+        _ => {
+            for (word, v) in [("null", NONE), ("true", TRUE), ("false", FALSE)] {
+                if t[*i..].starts_with(word.as_bytes()) { *i += word.len(); return Some(v) }
+            }
+            let st = *i;
+            while *i < t.len() && (t[*i].is_ascii_digit() || t[*i] == b'-' || t[*i] == b'.') { *i += 1 }
+            let (m, sc) = parse_num(core::str::from_utf8(&t[st..*i]).ok()?)?;
+            Some(c.num(m, sc))
+        }
+    }
+}
+
+// ---- operations called from generated code ----
+unsafe fn want(c: &Ctx, v: V, k: u64, what: &str) -> V {
+    if kind(v) != k { c.err(&format!("expected {}, got {}", what, type_name(v))) }
+    v
+}
+unsafe fn want_int(c: &Ctx, v: V) -> i64 {
+    if !is_int(v) { c.err(&format!("expected a whole number, got {}", type_name(v))) }
+    un(v)
+}
+unsafe fn is_frozen(v: V) -> bool {
+    match kind(v) { LIST | MAP => w(v, 3) == 1, REC => w(v, 2) != 0 && w(w(v, 2), 3) == 1, _ => false }
+}
+unsafe fn mutable(c: &Ctx, v: V) -> V {
+    if is_frozen(v) { c.err(&format!("this {} is cst and can't be changed", type_name(v))) }
+    v
+}
+unsafe fn st<'a>(c: &Ctx, v: V) -> &'a str { s(want(c, v, STR, "text")) }
+unsafe fn path(c: &Ctx, v: V) -> String { String::from(st(c, v)) + "\0" }
+unsafe fn read_fd(fd: usize) -> Vec<u8> {
+    let mut o = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = sys(0, fd, buf.as_mut_ptr() as usize, buf.len(), 0, 0, 0);
+        if n <= 0 { return o }
+        o.extend_from_slice(&buf[..n as usize]);
+    }
+}
+unsafe fn read_file(c: &mut Ctx, p: V) -> V {
+    let z = path(c, p);
+    let fd = sys(2, z.as_ptr() as usize, 0, 0, 0, 0, 0);
+    if fd < 0 { return c.fail(&format!("can't read {}", s(p))) }
+    let d = read_fd(fd as usize);
+    sys(3, fd as usize, 0, 0, 0, 0, 0);
+    match core::str::from_utf8(&d) { Ok(t) => c.str(t), Err(_) => c.fail(&format!("{} is not valid text", s(p))) }
+}
+unsafe fn write_file(c: &mut Ctx, p: V, data: V, flags: usize) -> V {
+    let z = path(c, p);
+    let fd = sys(2, z.as_ptr() as usize, flags, 0o644, 0, 0, 0);
+    if fd < 0 { return c.fail(&format!("can't write {}", s(p))) }
+    out(fd as usize, text(data).as_bytes());
+    sys(3, fd as usize, 0, 0, 0, 0, 0);
+    TRUE
+}
+const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
+unsafe fn paint(c: &mut Ctx, name: V, v: V, base: usize) -> V {
+    let n = st(c, name);
+    let code = if n == "gray" || n == "grey" { base + 60 }
+        else if let Some(i) = COLORS.iter().position(|x| *x == n) { base + i }
+        else if let Some(i) = n.strip_prefix("bright_").and_then(|b| COLORS.iter().position(|x| *x == b)) { base + 60 + i }
+        else { c.err(&format!("'{}' is not a color. Use black, red, green, yellow, blue, magenta, cyan, white, gray or bright_red etc.", n)) };
+    let t = format!("\x1b[{}m{}\x1b[{}m", code, text(v), base + 9);
+    c.str(&t)
+}
+unsafe fn paint_rgb(c: &mut Ctx, a: &[V], base: usize) -> V {
+    let mut p = [0i64; 3];
+    for i in 0..3 {
+        p[i] = want_int(c, a[i]);
+        if !(0..=255).contains(&p[i]) { c.err("red, green and blue must each be from 0 to 255") }
+    }
+    let t = format!("\x1b[{};2;{};{};{}m{}\x1b[{}m", base, p[0], p[1], p[2], text(a[3]), base + 1);
+    c.str(&t)
+}
+unsafe fn read_line() -> Option<String> {
+    let mut line = Vec::new();
+    let mut ch = 0u8;
+    loop {
+        let r = sys(0, 0, &mut ch as *mut _ as usize, 1, 0, 0, 0);
+        if r <= 0 && line.is_empty() { return None }
+        if ch == b'\r' && cfg!(windows) { continue }
+        if r <= 0 || ch == b'\n' { return Some(String::from_utf8_lossy(&line).into_owned()) }
+        line.push(ch);
+    }
+}
+unsafe fn window() -> (i64, i64) {
+    let mut ws = [0u16; 4];
+    if sys(16, 1, 0x5413, ws.as_mut_ptr() as usize, 0, 0, 0) == 0 && ws[1] > 0 { (ws[1] as i64, ws[0] as i64) } else { (80, 24) }
+}
+unsafe fn clock(id: usize) -> (i64, i64) {
+    let mut t = [0i64; 2];
+    sys(228, id, t.as_mut_ptr() as usize, 0, 0, 0, 0);
+    (t[0], t[1])
+}
+unsafe fn random() -> u64 {
+    let mut x = 0u64;
+    sys(318, &mut x as *mut _ as usize, 8, 0, 0, 0, 0);
+    x
+}
+
+unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -> V {
+    let mut few = [0 as V; 8];
+    let many: Vec<V>;
+    let a: &[V] = if n <= 8 {
+        for i in 0..n { few[i] = *argp.add(n - 1 - i) }
+        &few[..n]
+    } else {
+        many = (0..n).map(|i| *argp.add(n - 1 - i)).collect();
+        &many
+    };
+    // `a` lives outside the scanned stack, but the originals at `argp` stay on it.
+    match op {
+        0..=4 => arith(c, op, a[0], a[1]),
+        5 => cat(c, a[0], a[1]),
+        6 => b(eq(a[0], a[1])),
+        7 => b(!eq(a[0], a[1])),
+        8 => b(compare(c, a[0], a[1]).is_lt()),
+        9 => b(compare(c, a[0], a[1]).is_le()),
+        10 => b(compare(c, a[0], a[1]).is_gt()),
+        11 => b(compare(c, a[0], a[1]).is_ge()),
+        12 => b(matches!(a[0], FALSE | NONE | 1)),
+        13 => match as_num(a[0]) { Some((m, sc)) => c.num(-m, sc), None => c.err("can't negate this value") },
+        14 => b(matches!(a[0], FALSE | NONE | 1) != matches!(a[1], FALSE | NONE | 1)),
+        15 => c.list(&a),
+        16 => { let m = c.map(); for p in a.chunks(2) { c.put(m, p[0], p[1]) } m }
+        17 => match kind(a[0]) {
+            LIST => {
+                let i = want_int(c, a[1]);
+                let l = items(a[0]);
+                if i < 0 || i as usize >= l.len() { c.err(&format!("index {} is outside a list of {} items", i, l.len())) }
+                l[i as usize]
+            }
+            MAP => mfind(a[0], a[1]).map_or(NONE, |i| items(w(a[0], 1))[i]),
+            STR => {
+                let i = want_int(c, a[1]);
+                match usize::try_from(i).ok().and_then(|i| s(a[0]).chars().nth(i)) {
+                    Some(ch) => c.str(ch.encode_utf8(&mut [0; 4])),
+                    None => c.err(&format!("index {} is outside the text", i)),
+                }
+            }
+            _ => c.err(&format!("can't index into {}", type_name(a[0]))),
+        },
+        18 => match kind(mutable(c, a[0])) {
+            LIST => {
+                let i = want_int(c, a[1]);
+                if i < 0 || i as usize >= items(a[0]).len() { c.err(&format!("index {} is outside a list of {} items", i, items(a[0]).len())) }
+                setw(w(a[0], 2), i as usize, a[2]); NONE
+            }
+            MAP => { c.put(a[0], a[1], a[2]); NONE }
+            _ => c.err(&format!("can't assign into {}", type_name(a[0]))),
+        },
+        19 | 20 => {
+            let name = s(a[1]);
+            let slot = match kind(a[0]) {
+                REC => s(w(a[0], 1)).split(',').position(|f| f == name),
+                MAP if op == 20 => { c.put(mutable(c, a[0]), a[1], a[2]); return NONE }
+                MAP => return mfind(a[0], a[1]).map_or(NONE, |i| items(w(a[0], 1))[i]),
+                _ => None,
+            };
+            let Some(i) = slot else { c.err(&format!("{} has no field '{}'", type_name(a[0]), name)) };
+            if op == 19 { items(w(a[0], 2))[i] } else { mutable(c, a[0]); setw(w(w(a[0], 2), 2), i, a[2]); NONE }
+        }
+        21 => { // record: name, field names, values...
+            let l = c.list(&a[2..]);
+            let r = c.alloc(REC, 3);
+            setw(r, 0, a[0]); setw(r, 1, a[1]); setw(r, 2, l); r
+        }
+        22 => c.fail(&text(a[0])),
+        23 => b(kind(a[0]) == FAIL),
+        24 => w(a[0], 0),
+        25 => b(kind(a[0]) == REC && s(w(a[0], 0)) == s(a[1])),
+        26 => items(w(a[0], 2)).get(un(a[1]) as usize).copied().unwrap_or(NONE),
+        27 => { // stc check: old, new
+            if a[0] != NONE && type_name(a[0]) != type_name(a[1]) {
+                c.err(&format!("this variable is stc {}, it can't become {}", type_name(a[0]), type_name(a[1])))
+            }
+            a[1]
+        }
+        28 => c.err("stack overflow: too many nested calls"),
+        29 => { if kind(a[0]) == FAIL { c.err(&format!("unhandled {}", text(a[0]))) } a[0] }
+        30 => c.err(&format!("no match arm handles {}", text(a[0]))),
+        31 => { // iterable for for-loops
+            match kind(a[0]) {
+                LIST => a[0],
+                MAP => w(a[0], 0),
+                _ => c.err(&format!("can't loop over {}", type_name(a[0]))),
+            }
+        }
+        32 => { want_int(c, a[0]); a[0] }
+        60 => { for v in a { c.release(*v) } NONE }
+        61 => parallel(c, a),
+        62 => modsum(a),
+        33 => { // spawn: code address, args...
+            let mut args = Vec::new();
+            for x in &a[1..] { pack(c, *x, &mut args) }
+            let stack = if cfg!(windows) { 0 } else { mmap(STACK) };
+            let t = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Task {
+                code: un(a[0]) as usize, globals: c.globals as usize, nglobals: c.nglobals, args, n: n - 1, stack,
+            }));
+            lock(); LIVE += 1; unlock();
+            TASKS.fetch_add(1, SeqCst);
+            if clone_task(stack + STACK, t) < 0 { c.err("can't start a new task") }
+            NONE
+        }
+        34 => { // cst binding
+            // No collection while copying: half-built copies are only reachable from `seen`.
+            let t = c.threshold; c.threshold = usize::MAX;
+            let v = c.freeze(a[0], &mut BTreeMap::new());
+            c.threshold = t; v
+        }
+        35 => c.err("integer overflow"),
+        36 => c.err("division by zero"),
+        // ---- standard ----
+        100 => {
+            let mut o = String::new();
+            for (i, x) in a.iter().enumerate() { if i > 0 { o.push_str(", ") } show(*x, &mut o, false) }
+            o.push('\n'); out(1, o.as_bytes()); NONE
+        }
+        101 => int(match kind(a[0]) {
+            STR => s(a[0]).chars().count(),
+            LIST => items(a[0]).len(),
+            MAP => items(w(a[0], 0)).len(),
+            _ => c.err(&format!("{} has no length", type_name(a[0]))),
+        } as i64),
+        102 => { c.push(mutable(c, want(c, a[0], LIST, "a list")), a[1]); a[0] }
+        103 => { let t = text(a[0]); c.str(&t) }
+        104 => match if kind(a[0]) == STR { parse_num(s(a[0])) } else { as_num(a[0]) } {
+            Some((m, sc)) => c.num(m, sc),
+            None => c.fail(&format!("'{}' is not a number", text(a[0]))),
+        },
+        105 => c.str(type_name(a[0])),
+        106 => {
+            lock(); QUEUES.push(Default::default()); let id = QUEUES.len() - 1; unlock();
+            let v = c.alloc(CHAN, 1); setw(v, 0, id as u64); v
+        }
+        107 => {
+            let id = w(want(c, a[0], CHAN, "a channel"), 0) as usize;
+            let mut d = Vec::new();
+            pack(c, a[1], &mut d);
+            lock(); QUEUES[id].push_back(d); WAITING = 0; unlock(); wake(); NONE
+        }
+        108 => {
+            let id = w(want(c, a[0], CHAN, "a channel"), 0) as usize;
+            let mut counted = false;
+            let mut strikes = 0;
+            loop {
+                let seq = SEQ.load(SeqCst);
+                lock();
+                if let Some(d) = QUEUES[id].pop_front() {
+                    if counted && WAITING > 0 { WAITING -= 1 }
+                    unlock();
+                    return unpack(c, &mut &d[..]);
+                }
+                if !counted || WAITING == 0 { WAITING += 1; counted = true }
+                if WAITING >= LIVE && QUEUES.iter().all(|q| q.is_empty()) { strikes += 1 } else { strikes = 0 }
+                unlock();
+                if strikes > 5 { c.err("deadlock: every task is waiting on receive:") }
+                let ts = [0u64, 20_000_000];
+                sys(202, &SEQ as *const _ as usize, 0, seq as usize, ts.as_ptr() as usize, 0, 0);
+            }
+        }
+        // ---- math ----
+        120 => match as_num(a[0]) { Some((m, sc)) => c.num(m.abs(), sc), None => c.err("abs: needs a number") },
+        121 => if compare(c, a[0], a[1]).is_le() { a[0] } else { a[1] },
+        122 => if compare(c, a[0], a[1]).is_ge() { a[0] } else { a[1] },
+        123..=125 => {
+            let Some((m, sc)) = as_num(a[0]) else { c.err("needs a number") };
+            let p = 10i128.pow(sc);
+            c.num(match op {
+                123 => m.div_euclid(p),
+                124 => -(-m).div_euclid(p),
+                _ => (m.abs() + p / 2) / p * m.signum(),
+            }, 0)
+        }
+        126 => {
+            let Some((m, sc)) = as_num(a[0]) else { c.err("sqrt: needs a number") };
+            if m < 0 { return c.fail("sqrt: of a negative number") }
+            let mut x = m as u128;
+            let mut k = sc;
+            while k < 24 || k % 2 == 1 {
+                match x.checked_mul(10) { Some(y) => { x = y; k += 1 } None => break }
+            }
+            if k % 2 == 1 { x /= 10; k -= 1 }
+            let (mut r, mut k) = (x.isqrt(), k / 2);
+            while k > 12 { r /= 10; k -= 1 }
+            c.num(r as i128, k)
+        }
+        127 => {
+            let e = want_int(c, a[1]);
+            if e < 0 { c.err("pow: the exponent can't be negative") }
+            let mut r = int(1);
+            for _ in 0..e { r = arith(c, 2, r, a[0]) }
+            r
+        }
+        // ---- text ----
+        140 => { let t = st(c, a[0]).to_uppercase(); c.str(&t) }
+        141 => { let t = st(c, a[0]).to_lowercase(); c.str(&t) }
+        142 => c.str(st(c, a[0]).trim()),
+        143 => {
+            let (t, sep) = (st(c, a[0]), st(c, a[1]));
+            let l = c.list(&[]);
+            for part in t.split(sep) { let v = c.str(part); c.push(l, v) }
+            l
+        }
+        144 => {
+            let parts: Vec<String> = items(want(c, a[0], LIST, "a list")).iter().map(|x| text(*x)).collect();
+            let t = parts.join(st(c, a[1])); c.str(&t)
+        }
+        145 => { let t = st(c, a[0]).replace(st(c, a[1]), st(c, a[2])); c.str(&t) }
+        146 => b(match kind(a[0]) { LIST => find(a[0], a[1]).is_some(), MAP => mfind(a[0], a[1]).is_some(), _ => st(c, a[0]).contains(st(c, a[1])) }),
+        147 => b(st(c, a[0]).starts_with(st(c, a[1]))),
+        148 => b(st(c, a[0]).ends_with(st(c, a[1]))),
+        149 => {
+            let (from, to) = (want_int(c, a[1]).max(0) as usize, want_int(c, a[2]).max(0) as usize);
+            if kind(a[0]) == LIST {
+                let l = items(a[0]);
+                let to = to.min(l.len());
+                c.list(&l[from.min(to)..to])
+            } else {
+                let t: String = st(c, a[0]).chars().skip(from).take(to.saturating_sub(from)).collect();
+                c.str(&t)
+            }
+        }
+        // ---- list ----
+        160 => {
+            let mut v: Vec<V> = items(want(c, a[0], LIST, "a list")).to_vec();
+            v.sort_by(|x, y| compare(c, *x, *y));
+            c.list(&v)
+        }
+        161 => { let mut v: Vec<V> = items(want(c, a[0], LIST, "a list")).to_vec(); v.reverse(); c.list(&v) }
+        162 => {
+            let (from, to) = (want_int(c, a[0]), want_int(c, a[1]));
+            let l = c.list(&[]);
+            for i in from..=to { c.push(l, int(i)) }
+            l
+        }
+        163 => {
+            let len = items(mutable(c, want(c, a[0], LIST, "a list"))).len();
+            if len == 0 { return NONE }
+            let x = items(a[0])[len - 1];
+            setw(a[0], 0, len as u64 - 1); x
+        }
+        164 => c.list(items(w(want(c, a[0], MAP, "a map"), 0))),
+        165 => c.list(items(w(want(c, a[0], MAP, "a map"), 1))),
+        // ---- file ----
+        180 => read_file(c, a[0]),
+        181 => write_file(c, a[0], a[1], 0o1101),
+        182 => write_file(c, a[0], a[1], 0o2101),
+        183 => { let z = path(c, a[0]); b(sys(21, z.as_ptr() as usize, 0, 0, 0, 0, 0) == 0) }
+        184 => { let z = path(c, a[0]); if sys(87, z.as_ptr() as usize, 0, 0, 0, 0, 0) == 0 { TRUE } else { c.fail(&format!("can't delete {}", s(a[0]))) } }
+        185 => {
+            let t = read_file(c, a[0]);
+            if kind(t) == FAIL { return t }
+            let l = c.list(&[]);
+            for line in s(t).lines() { let v = c.str(line); c.push(l, v) }
+            core::hint::black_box(t);
+            l
+        }
+        // ---- time ----
+        200 => int(clock(0).0),
+        201 => { let (sec, ns) = clock(1); int(sec * 1000 + ns / 1_000_000) }
+        202 => {
+            let ms = want_int(c, a[0]).max(0) as u64;
+            let ts = [ms / 1000, ms % 1000 * 1_000_000];
+            sys(35, ts.as_ptr() as usize, 0, 0, 0, 0, 0); NONE
+        }
+        // ---- random ----
+        220 => {
+            let (lo, hi) = (want_int(c, a[0]), want_int(c, a[1]));
+            if hi < lo { c.err("random: the second number must not be smaller than the first") }
+            int(lo + (random() as u128 % (hi as i128 - lo as i128 + 1) as u128) as i64)
+        }
+        221 => {
+            let l = items(want(c, a[0], LIST, "a list"));
+            if l.is_empty() { NONE } else { l[random() as usize % l.len()] }
+        }
+        // ---- system ----
+        240 => {
+            let argc = *(ARGV as *const usize);
+            let l = c.list(&[]);
+            for i in 1..argc {
+                let p = *(ARGV as *const usize).add(1 + i) as *const u8;
+                let t = String::from_utf8_lossy(core::slice::from_raw_parts(p, strlen(p))).into_owned();
+                let v = c.str(&t); c.push(l, v)
+            }
+            l
+        }
+        241 => {
+            let key = st(c, a[0]);
+            let mut i = *(ARGV as *const usize) + 2;
+            loop {
+                let p = *(ARGV as *const usize).add(i) as *const u8;
+                if p.is_null() { return NONE }
+                let e = String::from_utf8_lossy(core::slice::from_raw_parts(p, strlen(p))).into_owned();
+                if let Some((k, v)) = e.split_once('=') { if k == key { return c.str(v) } }
+                i += 1;
+            }
+        }
+        242 => {
+            if let Some(p) = a.first() { out(1, text(*p).as_bytes()) }
+            match read_line() { Some(t) => c.str(&t), None => NONE }
+        }
+        243 => { sys(231, want_int(c, a[0]) as usize, 0, 0, 0, 0, 0); NONE }
+        // ---- console ----
+        280 | 281 => {
+            let mut o = String::new();
+            for (i, x) in a.iter().enumerate() { if i > 0 { o.push_str(", ") } show(*x, &mut o, false) }
+            if op == 281 { o.push('\n') }
+            out(op - 279, o.as_bytes()); NONE
+        }
+        282 => paint(c, a[0], a[1], 30),
+        283 => paint(c, a[0], a[1], 40),
+        284 => paint_rgb(c, &a, 38),
+        285 => paint_rgb(c, &a, 48),
+        286 => {
+            let (on, off) = match st(c, a[0]) {
+                "bold" => (1, 22), "dim" => (2, 22), "italic" => (3, 23), "underline" => (4, 24),
+                "blink" => (5, 25), "reverse" => (7, 27), "strike" => (9, 29),
+                n => c.err(&format!("'{}' is not a style. Use bold, dim, italic, underline, blink, reverse or strike", n)),
+            };
+            let t = format!("\x1b[{}m{}\x1b[{}m", on, text(a[1]), off);
+            c.str(&t)
+        }
+        287 => { out(1, b"\x1b[2J\x1b[H"); NONE }
+        288 => {
+            let t = format!("\x1b[{};{}H", want_int(c, a[0]), want_int(c, a[1]));
+            out(1, t.as_bytes()); NONE
+        }
+        289 => { out(1, b"\x1b[?25l"); NONE }
+        290 => { out(1, b"\x1b[?25h"); NONE }
+        291 => { let t = format!("\x1b]0;{}\x07", text(a[0])); out(1, t.as_bytes()); NONE }
+        292 => { out(1, b"\x07"); NONE }
+        293 => int(window().0),
+        294 => int(window().1),
+        295 => { let mut t = [0u8; 64]; b(sys(16, 1, 0x5401, t.as_mut_ptr() as usize, 0, 0, 0) == 0) }
+        296 => {
+            if let Some(p) = a.first() { out(1, text(*p).as_bytes()) }
+            let mut old = [0u32; 16];
+            let tty = sys(16, 0, 0x5401, old.as_mut_ptr() as usize, 0, 0, 0) == 0;
+            if tty {
+                // Echo off, and signals off so Ctrl+C can't exit before echo is restored.
+                let mut quiet = old;
+                quiet[3] &= !(8 | 1);
+                sys(16, 0, 0x5402, quiet.as_ptr() as usize, 0, 0, 0);
+            }
+            let line = read_line();
+            if tty {
+                sys(16, 0, 0x5402, old.as_ptr() as usize, 0, 0, 0);
+                out(1, b"\n");
+                if line.as_ref().map_or(false, |l| l.contains('\x03')) { sys(231, 130, 0, 0, 0, 0, 0); }
+            }
+            match line { Some(t) => c.str(&t), None => NONE }
+        }
+        297 => {
+            let t = text(a[0]) + " [y/n] ";
+            out(1, t.as_bytes());
+            b(read_line().map_or(false, |l| matches!(l.trim().to_lowercase().as_str(), "y" | "yes")))
+        }
+        298 => {
+            let unit = a.first().map_or(String::from("-"), |x| text(*x));
+            let each = unit.chars().count();
+            if each == 0 { c.err("rule: needs at least one character") }
+            let mut o: String = unit.chars().cycle().take(window().0 as usize).collect();
+            o.push('\n');
+            out(1, o.as_bytes()); NONE
+        }
+        // ---- json ----
+        260 => { let mut o = String::new(); to_json(a[0], &mut o); c.str(&o) }
+        261 => {
+            let t = st(c, a[0]).as_bytes();
+            let mut i = 0;
+            match from_json(c, t, &mut i, 0) {
+                Some(v) if t[i..].iter().all(|x| x.is_ascii_whitespace()) => v,
+                _ => c.fail("invalid json"),
+            }
+        }
+        _ => c.err("unknown runtime operation"),
+    }
+}

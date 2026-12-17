@@ -1,0 +1,11 @@
+use: console.rhl
+keep= []
+total= 0
+for: i, 1 to 2000000;
+s= "item " & i;
+l= [s, i];
+total= total + l[1];
+if: i % 500000 == 0; push: keep, s; end:
+x= 0
+
+print: total, keep

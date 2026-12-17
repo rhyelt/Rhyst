@@ -1,0 +1,10 @@
+use: console.rhl
+use: standard.rhl
+
+define: add, a, b;
+result= a + b;
+return: result
+
+run:
+print:; add: 3, 5 //variables are more dynamic and less strict than python//
+end:

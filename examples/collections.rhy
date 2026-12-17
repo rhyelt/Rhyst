@@ -1,0 +1,23 @@
+use: console.rhl
+nums= [1, 2, 3]
+user= {name: "rhyel", level: 5}
+print: nums[0], user.name
+nums[1]= 20
+user.level= 6
+print: nums, user
+for: n, nums;
+print: n
+
+count= 5, stc
+count= 6
+print: count
+define: local;
+count= 99;
+return: count
+
+define: change;
+global count= 7
+
+print:; local: |, count
+change:
+print: count

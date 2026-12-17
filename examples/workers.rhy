@@ -1,0 +1,16 @@
+use: console.rhl
+define: worker, box, from, to;
+total= 0;
+for: i, from to to;
+total= total + i; end:
+send: box, total
+
+box= channel:
+spawn:; worker: box, 1, 500000
+spawn:; worker: box, 500001, 1000000
+a= receive: box
+b= receive: box
+print: a + b
+done= channel:
+spawn:; send: done, "done"
+print:; receive: done

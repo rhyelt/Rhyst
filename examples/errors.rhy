@@ -1,0 +1,21 @@
+use: console.rhl
+define: load, path;
+text= try:; read: path;
+return: text
+
+define: check, n;
+if: n < 0; fail: "negative"; end:
+return: n
+
+match:; load: "/definitely/not/here.txt";
+ok: t; print: t;
+fail: e; print: "failed: " & e
+
+match:; check: 7;
+ok: v; print: "got", v;
+fail: e; print: e
+
+user= {name: "rhyel", level: 5}
+match: user.email;
+some: m; print: m;
+none; print: "no email"

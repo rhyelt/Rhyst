@@ -1,0 +1,104 @@
+# Rhyst v0.1
+
+All-purpose fast compiled programming language. Runs on Linux x86_64 and Windows x86_64. Each build of the compiler produces programs for its own system
+(`elf64` on Linux, `win64` on Windows).
+
+## Build and use
+
+```sh
+cargo build --release
+./target/release/rhyst run examples/hello.rhy
+./target/release/rhyst build examples/hello.rhy -o hello
+cargo test --release
+bench/run.sh
+```
+
+## Syntax
+
+- `word: a, b` calls a function. `word:; other: 1` calls it with calls as parameters.
+- Parameters end at `|`, `;` or the end of the line. `|` closes the innermost call.
+- A call with no parameters directly before `;` needs `|`: `box= channel: |; print: "ready"`
+- `;` separates statements. A trailing `;` continues a block. A line without it closes the block.
+- `end:` closes a nested block and leaves the outer block open.
+- `x= 5, stc, cst` assigns. Flags: `dyn`/`stc` (type), `var`/`cst` (value). Default `dyn, var`.
+- Inside a function `x=` is local. `global x= 5` changes a global.
+- `// comment //`, or `//` to the end of the line.
+
+```
+use: console.rhl
+
+define: add, a, b;
+return: a + b
+
+run:
+print:; add: 3, 5
+end:
+```
+
+See `examples/` for conditions, loops, structs, enums, `match:`, `none`, errors, decimals and tasks.
+
+## Libraries
+
+Enable with `use: name.rhl`. `standard` is always on.
+
+- `standard`: len push text number type read write channel send receive
+- `console`:
+  - output: print (with newline), put (without), error (to stderr), rule (full-width line)
+  - input: input, secret (hidden typing), confirm (y/n, gives true or false)
+  - color: color, background (by name: red, bright_blue, gray...), rgb, background_rgb (0-255)
+  - style: style (bold, dim, italic, underline, blink, reverse, strike)
+  - terminal: clear, cursor (row, column), hide_cursor, show_cursor, title, beep, width, height, terminal
+- `math`: abs min max floor ceil round sqrt pow
+- `text`: upper lower trim split join replace contains starts ends slice
+- `list`: sort reverse range pop keys values has
+- `file`: append exists remove lines
+- `time`: now clock sleep
+- `random`: random pick
+- `system`: args env exit
+- `json`: to_json parse_json
+
+`use: mine.rhl` loads your own file from the same folder.
+
+## How it works
+
+`src/lexer.rs` and `src/parser.rs` build the syntax tree. `src/codegen.rs` emits x86_64 machine code
+directly. `runtime/rt.rs` is a freestanding runtime (no libc) that is prepended to the generated code,
+so compiling a program needs no assembler, linker or C compiler.
+
+## Optimizer
+
+Functions that are provably all-int, and loops whose work is all-int (including top-level loops), are compiled by
+`src/codegen/ir.rs`: an IR with basic blocks, live-range renaming, graph-coloring register allocation with move
+coalescing, common subexpression elimination, loop-invariant code motion, recursive inlining, accumulator
+recursion-to-loop, range analysis, loop unrolling, modulo induction and float-unit divisibility tests.
+`src/codegen/native.rs` holds the exact version of an int function. If optimized code hits overflow, division by
+zero or the stack limit, it reruns the call or loop in the exact or generic version, so results and error messages
+do not change. This relies on the optimized code having no side effects.
+
+A one-parameter recurrence such as `fib` has its nearest self-call expanded once, so that self-calls with the same
+argument are made once and shared.
+
+Two loop shapes get more:
+
+- An outermost loop that only adds non-negative ints to one variable is split across CPU cores, if a timed sample
+  says it will run for at least about 15 ms. If any part fails, the loop is rerun in order on one core.
+- A loop that is exactly `s= s + k * j % c`, with a constant `c`, is summed with AVX2 when the CPU has it.
+
+## Memory
+
+Text and decimal temporaries that only feed an operator, `print:`, `put:` or `len:` are freed by compiled-in calls
+as soon as that operation finishes. Everything else is handled by the GC.
+
+## Not built yet
+
+- Optimization of general code on globals, decimals, text and lists: it is still tagged and checked at runtime.
+- Compile-time freeing beyond expression temporaries (variables, lists, maps and records are left to the GC).
+- Targets `elf32`, `win32`, and cross-compiling programs from one system to the other.
+- Flags `--release`, `--pgo`, `--small`, `--native`, `--debug`.
+- Commands `fmt`, `add`, `remove`, and the REPL.
+
+## Known limits
+
+- Ints are 63-bit (overflow is an error). Decimals are 128-bit.
+- `cst` stops reassignment, and binds a deep read-only copy of lists, maps and records.
+- Each `spawn:` is an OS thread, and its stack is not reclaimed until the program exits.

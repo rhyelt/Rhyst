@@ -1,0 +1,35 @@
+use: console.rhl
+define: add, a, b;
+return: a + b
+
+run:; print: "one line"; print:; add: 1, 1; end:
+
+a= "string"
+if: a == "string";
+run:; print: "IT SAYS STRING!"
+
+print:; add: 1, 1 |, add: 2, 2
+x= add: 1, 2 * 10
+print: x
+x= add: 1, 2 | * 10
+print: x
+print: "5" + 3, "hi" + 3, "5" & 3
+print: "http://site" // a comment
+for: i, 1 to 10;
+if: i == 3; continue; end:
+if: i == 6; break; end:
+print: i
+
+n= 0
+while: n < 3;
+n= n + 1
+print: n
+
+if: n > 10;
+print: "big";
+elif: n > 2;
+print: "medium";
+else;
+print: "small"
+
+box= channel: |; print: "ready"

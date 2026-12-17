@@ -1,0 +1,26 @@
+use: console.rhl
+struct: Player;
+name= "", stc;
+level= 1, stc
+
+enum: Shape;
+Circle: radius;
+Rect: width, height;
+Empty
+
+define: multiply, a, b;
+return: a * b
+
+define: show, s;
+match: s;
+Circle: r; print: r;
+Rect: w, h; print:; multiply: w, h;
+Empty; print: "nothing"
+
+p= Player: "rhyel", 5
+print: p.name, p.level
+p.level= p.level + 1
+print: p
+show:; Shape.Circle: 5
+show:; Shape.Rect: 3, 4
+show: Shape.Empty

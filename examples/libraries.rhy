@@ -1,0 +1,25 @@
+use: console.rhl
+use: math.rhl
+use: text.rhl
+use: list.rhl
+use: file.rhl
+use: time.rhl
+use: random.rhl
+use: json.rhl
+
+print:; abs: -4 |, min: 3, 9 |, max: 3, 9 |, floor: 2.7 |, ceil: 2.1 |, round: 2.5 |, sqrt: 2 |, pow: 2, 10
+print:; upper: "rhyst" |, trim: "  x  " |, split: "a,b,c", "," |, join: ["a", "b"], "-"
+print:; replace: "aaa", "a", "b" |, contains: "hello", "ell" |, slice: "abcdef", 1, 4
+print:; sort: [3, 1, 2] |, reverse: [1, 2, 3] |, range: 1, 5 |, keys: {a: 1, b: 2}
+path= "/tmp/rhyst-example.txt"
+write: path, "line one\n"
+append: path, "line two\n"
+print:; lines: path |, exists: path
+remove: path
+print:; exists: path
+r= random: 1, 6
+print: r >= 1 and r <= 6
+print:; now: | > 0
+j= parse_json: "{\"lang\": \"rhyst\", \"v\": [1, 2.5, true, null]}"
+print: j.lang, j.v
+print:; to_json: j

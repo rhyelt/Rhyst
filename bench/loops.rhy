@@ -1,0 +1,12 @@
+use: console.rhl
+
+define: work, n;
+s= 0;
+for: i, 1 to n;
+for: j, 1 to 1000;
+s= s + i * j % 7;
+end:
+end:
+return: s
+
+print:; work: 30000

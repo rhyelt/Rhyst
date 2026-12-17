@@ -1,0 +1,8 @@
+[31mred text[39m
+[96mbright cyan text[39m
+[43mon yellow[49m
+[38;2;255;128;0many color you want[39m
+[48;2;40;40;120many background[49m
+[1mbold[22m, [3mitalic[23m, [4munderline[24m
+[1m[32mbold and green[39m[22m
+same line

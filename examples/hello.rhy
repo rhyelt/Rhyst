@@ -1,0 +1,6 @@
+use: console.rhl
+use: standard.rhl
+
+run:
+print: "Hello, World!"
+end:
