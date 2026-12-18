@@ -5,20 +5,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Build the compiler from the seed (stage1, stage2, then a fixed point check)
+        run: scripts/build.sh
       - run: cargo test --release
-      - name: Test the self-hosted compiler
-        run: |
-          ./target/release/rhyst build bootstrap/rhyst.rhy -o "$RUNNER_TEMP/stage1"
-          "$RUNNER_TEMP/stage1" build bootstrap/rhyst.rhy -o "$RUNNER_TEMP/rhyst-self"
-          "$RUNNER_TEMP/rhyst-self" build bootstrap/rhyst.rhy -o "$RUNNER_TEMP/rhyst-self-again"
-          cmp "$RUNNER_TEMP/rhyst-self" "$RUNNER_TEMP/rhyst-self-again"
-          RHYST_BIN="$RUNNER_TEMP/rhyst-self" cargo test --release
       - run: rustup target add x86_64-pc-windows-msvc
       - run: scripts/build-windows.sh
       - uses: actions/upload-artifact@v4
         with:
+          name: rhyst-linux
+          path: build/rhyst
+      - uses: actions/upload-artifact@v4
+        with:
           name: rhyst-windows
-          path: target/x86_64-pc-windows-msvc/release/rhyst.exe
+          path: build/rhyst.exe
   windows:
     needs: linux
     runs-on: windows-latest
@@ -31,16 +30,12 @@ jobs:
         with:
           name: rhyst-windows
           path: dist
-      - name: Test a native build
-        run: cargo test --release
-        shell: bash
       - name: Test the cross-compiled rhyst.exe that gets released
         run: RHYST_BIN="$(cygpath -m "$PWD")/dist/rhyst.exe" cargo test --release
         shell: bash
-      - name: Test the self-hosted compiler
+      - name: Test the Windows compiler building itself
         run: |
-          dist/rhyst.exe build bootstrap/rhyst.rhy -o stage1.exe
-          ./stage1.exe build bootstrap/rhyst.rhy -o rhyst-self.exe
+          dist/rhyst.exe build bootstrap/rhyst.rhy -o rhyst-self.exe
           RHYST_BIN="$(cygpath -m "$PWD")/rhyst-self.exe" cargo test --release
         shell: bash
       - uses: actions/upload-artifact@v4

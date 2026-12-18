@@ -6,12 +6,14 @@ All-purpose fast compiled programming language. Runs on Linux x86_64 and Windows
 ## Build and use
 
 ```sh
-cargo build --release
-./target/release/rhyst run examples/hello.rhy
-./target/release/rhyst build examples/hello.rhy -o hello
-cargo test --release
+scripts/build.sh                  # builds build/rhyst
+build/rhyst run examples/hello.rhy
+build/rhyst build examples/hello.rhy -o hello
+cargo test --release              # the tests, run against build/rhyst
 bench/run.sh
 ```
+
+The compiler is written in Rhyst. Rust is used only for the runtime (`runtime/`) and the test harness (`tests/`).
 
 ## Syntax
 
@@ -128,33 +130,36 @@ Enable with `use: name.rhl`. `standard` is always on.
 
 `use: mine.rhl` loads your own file from the same folder.
 
-## The compiler in Rhyst
+## The compiler
 
-`bootstrap/` holds the Rhyst compiler written in Rhyst. It compiles itself:
+`bootstrap/` holds the compiler, written in Rhyst. It compiles itself. A first compiler is needed to start from, so
+`seed/` holds a built one for each system. `scripts/build.sh` does this:
 
 ```sh
-rhyst build bootstrap/rhyst.rhy -o stage1       # the Rust compiler builds it
-./stage1 build bootstrap/rhyst.rhy -o stage2    # it builds itself
-./stage2 build bootstrap/rhyst.rhy -o stage3    # stage2 and stage3 are identical
+seed/rhyst-linux-x86_64 build bootstrap/rhyst.rhy -o stage1     # the seed builds the sources
+RHYST_RUNTIME=build/runtime-linux stage1 build bootstrap/rhyst.rhy -o stage2   # onto the runtime just built from runtime/
+stage2 build bootstrap/rhyst.rhy -o stage3                       # stage2 and stage3 are identical
 ```
 
-It has everything the Rust compiler has, including the optimizer, and takes the runtime from its own executable, so it
-needs nothing else installed. Its output is byte for byte what the Rust compiler produces, which the tests check. The
-released `rhyst` is this compiler, compiled by itself. The Rust compiler in `src/` is only needed to build the first one.
+A compiler takes the runtime from its own executable, so it needs nothing else installed. `RHYST_RUNTIME=file` makes
+it use another runtime instead, which is how `scripts/build-windows.sh` makes `rhyst.exe` on Linux. The seeds are
+ordinary compilers: when the sources start to use something a seed does not have, such as a new built-in, copy a
+freshly built `build/rhyst` over `seed/rhyst-linux-x86_64` (and `build/rhyst.exe` over the Windows one).
 
 ## How it works
 
-`src/lexer.rs` and `src/parser.rs` build the syntax tree. `src/codegen.rs` emits x86_64 machine code
-directly. `runtime/rt.rs` is a freestanding runtime (no libc) that is prepended to the generated code,
-so compiling a program needs no assembler, linker or C compiler.
+`bootstrap/lexer.rhl` and `bootstrap/parser.rhl` build the syntax tree. `bootstrap/codegen.rhl` emits x86_64 machine
+code directly. `runtime/rt.rs` is a freestanding runtime (no libc) that is prepended to the generated code,
+so compiling a program needs no assembler, linker or C compiler. The built-in functions are listed in
+`BUILTIN_TABLE` in `bootstrap/codegen.rhl`; the runtime implements them by number.
 
 ## Optimizer
 
 Functions that are provably all-int, and loops whose work is all-int (including top-level loops), are compiled by
-`src/codegen/ir.rs`: an IR with basic blocks, live-range renaming, graph-coloring register allocation with move
+`bootstrap/ir.rhl`: an IR with basic blocks, live-range renaming, graph-coloring register allocation with move
 coalescing, common subexpression elimination, loop-invariant code motion, recursive inlining, accumulator
 recursion-to-loop, range analysis, loop unrolling, modulo induction and float-unit divisibility tests.
-`src/codegen/native.rs` holds the exact version of an int function. If optimized code hits overflow, division by
+`bootstrap/native.rhl` holds the exact version of an int function. If optimized code hits overflow, division by
 zero or the stack limit, it reruns the call or loop in the exact or generic version, so results and error messages
 do not change. This relies on the optimized code having no side effects.
 

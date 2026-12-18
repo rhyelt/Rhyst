@@ -169,10 +169,23 @@ define: compile, path;
     global OPTIMIZE= false;
   end:
   made= generate: |;
-  me= read_bytes: ME;
-  size= len: me;
-  offset= get_int: me, size - 32, 8;
-  out= slice_bytes: me, 0, offset;
+  // The runtime is this compiler's own front part, unless RHYST_RUNTIME names a runtime file to use instead. //
+  other= env: "RHYST_RUNTIME";
+  if: other != none;
+    out= read_bytes: other;
+    if: type: out | == "fail";
+      quit:; "error: can't read the runtime " & other |;
+    end:
+    while: len: out | % 4096 != 0;
+      add_int: out, 0, 1;
+    end:
+    offset= len: out;
+  else;
+    me= read_bytes: ME;
+    size= len: me;
+    offset= get_int: me, size - 32, 8;
+    out= slice_bytes: me, 0, offset;
+  end:
   add_bytes: out, made[0];
   code_size= len: made[0];
   add_int: out, offset, 8;

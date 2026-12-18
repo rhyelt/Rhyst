@@ -51,12 +51,13 @@ Rust versions are single-threaded. Other programs can be slower than C or Rust. 
 
 ## Build from source
 
-Needs Rust.
+The compiler is written in Rhyst and builds itself from the compiler in `seed/`. Rust is only needed to build the
+runtime and to run the tests.
 
 ```sh
-cargo build --release          # Linux
-cargo test --release
-scripts/build-windows.sh       # rhyst.exe, cross-compiled from Linux
+scripts/build.sh               # build/rhyst
+cargo test --release           # tests
+scripts/build-windows.sh       # build/rhyst.exe, cross-compiled from Linux
 ```
 
 ## Status

@@ -16,7 +16,7 @@ def timed(cmd):
     return (time.perf_counter() - t) * 1000, r.stdout
 for b in names:
     langs = {
-        "rhyst": ["../target/release/rhyst", "build", f"{b}.rhy", "-o", f"{o}/rhyst"],
+        "rhyst": ["../build/rhyst", "build", f"{b}.rhy", "-o", f"{o}/rhyst"],
         "c": ["gcc", "-O3", f"{b}.c", "-o", f"{o}/c"],
         "rust": ["rustc", "-O", f"{b}.rs", "-o", f"{o}/rust"],
     }
