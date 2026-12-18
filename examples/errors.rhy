@@ -12,7 +12,7 @@ ok: t; print: t;
 fail: e; print: "failed: " & e
 
 match:; check: 7;
-ok: v; print: "got", v;
+ok: v; print: "got, ", v;
 fail: e; print: e
 
 user= {name: "rhyel", level: 5}

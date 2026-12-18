@@ -8,12 +8,12 @@ a= "string"
 if: a == "string";
 run:; print: "IT SAYS STRING!"
 
-print:; add: 1, 1 |, add: 2, 2
+print:; add: 1, 1 |, ", ", add: 2, 2
 x= add: 1, 2 * 10
 print: x
 x= add: 1, 2 | * 10
 print: x
-print: "5" + 3, "hi" + 3, "5" & 3
+print: "5" + 3, ", ", "hi" + 3, ", ", "5" & 3
 print: "http://site" // a comment
 for: i, 1 to 10;
 if: i == 3; continue; end:

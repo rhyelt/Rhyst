@@ -8,4 +8,4 @@ total= total + l[1];
 if: i % 500000 == 0; push: keep, s; end:
 x= 0
 
-print: total, keep
+print: total, ", ", keep

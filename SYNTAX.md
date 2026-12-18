@@ -217,7 +217,7 @@ b= greeting: |; print: a, b
 
 ## Printing
 
-`print:` is in `console.rhl`. Several parameters print on one line, joined by `, `. Use `&` to build the line yourself.
+`print:` is in `console.rhl`. Several parameters print on one line, joined with nothing between them, so add the spaces yourself: `print: "Output ", a`. `&` builds the line the same way.
 
 ```rhyst
 use: console.rhl

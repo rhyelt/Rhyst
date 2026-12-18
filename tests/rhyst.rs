@@ -123,56 +123,56 @@ failures! {
 }
 
 outputs! {
-    int_mod_constant: "define: f, n;\nreturn: n % 7\n\nprint:; f: 17 | , f: -17 | , f: 0 | , f: 4611686018427387903" => "3, -3, 0, 3\n";
-    int_mod_wide: "define: f, a, b;\nreturn: a % b\n\nprint:; f: 5000000007, 1000003 | , f: 1000007, 1000003 | , f: -5000000007, 9" => "985010, 4, -3\n";
+    int_mod_constant: "define: f, n;\nreturn: n % 7\n\nprint:; f: 17 | , f: -17 | , f: 0 | , f: 4611686018427387903" => "3-303\n";
+    int_mod_wide: "define: f, a, b;\nreturn: a % b\n\nprint:; f: 5000000007, 1000003 | , f: 1000007, 1000003 | , f: -5000000007, 9" => "9850104-3\n";
     int_inlined_loop_exit: "define: g, n;\nfor: i, 1 to 10;\nif: i == n; return: i * 2; end:\nend:\nreturn: 0\n\ndefine: f, n;\ns= 0;\nfor: k, 1 to n;\ns= s + g: k | ;\nend:\nreturn: s\n\nprint:; f: 12" => "110\n";
     int_recursion_past_inline_depth: "define: fib, n;\nif: n < 2; return: n; end:\nreturn:; fib:; n - 1 | + fib:; n - 2\n\nprint:; fib: 20" => "6765\n";
     ir_accumulator_recursion: "define: f, n;\nif: n < 1; return: 0; end:\nreturn:; n + f:; n - 1\n\nprint:; f: 100000" => "5000050000\n";
-    ir_modulo_induction: "define: f, k, n;\ns= 0;\nfor: j, 1 to n;\ns= s + k * j % 7;\nend:\nreturn: s\n\nprint:; f: 3, 23 | , f: -3, 23 | , f: 5, 0" => "72, -72, 0\n";
-    ir_divisibility: "define: f, a, b;\nif: a % b == 0; return: 1; end:\nreturn: 0\n\nprint:; f: 91, 7 | , f: 92, 7 | , f: -91, 7 | , f: 9007199254740993, 3 | , f: 9007199254740992, 3" => "1, 0, 1, 1, 0\n";
-    int_guard_falls_back: "define: f, n;\nreturn: n + 1\n\nprint:; f: 2 | , f: 2.5 | , f: \"v\"" => "3, 3.5, v1\n";
+    ir_modulo_induction: "define: f, k, n;\ns= 0;\nfor: j, 1 to n;\ns= s + k * j % 7;\nend:\nreturn: s\n\nprint:; f: 3, 23 | , f: -3, 23 | , f: 5, 0" => "72-720\n";
+    ir_divisibility: "define: f, a, b;\nif: a % b == 0; return: 1; end:\nreturn: 0\n\nprint:; f: 91, 7 | , f: 92, 7 | , f: -91, 7 | , f: 9007199254740993, 3 | , f: 9007199254740992, 3" => "10110\n";
+    int_guard_falls_back: "define: f, n;\nreturn: n + 1\n\nprint:; f: 2 | , f: 2.5 | , f: \"v\"" => "33.5v1\n";
     int_loops_and_locals: "define: f, n;\ns= 0;\nfor: i, 1 to n;\nif: i % 2 == 0; continue; end:\ns= s + i;\nend:\nk= 0;\nwhile: true;\nk= k + 1;\nif: k >= 5; break; end:\nend:\nreturn: s * 10 + k\n\nprint:; f: 9" => "255\n";
     int_six_params: "define: f, a, b, c, d, e, g;\nreturn: a - b + c * d - e % g\n\nprint:; f: 1, 2, 3, 4, 17, 5" => "9\n";
-    int_unassigned_stays_generic: "define: f, n;\nif: n > 5;\nx= 1;\nend:\nreturn: x\n\nprint:; f: 9 | , f: 1" => "1, none\n";
-    int_fallthrough_returns_none: "define: f, n;\nif: n > 5; return: n; end:\nend:\n\nprint:; f: 9 | , f: 1" => "9, none\n";
-    int_mutual_recursion: "define: even, n;\nif: n == 0; return: 1; end:\nreturn:; odd:; n - 1\n\ndefine: odd, n;\nif: n == 0; return: 0; end:\nreturn:; even:; n - 1\n\nprint:; even: 10 | , odd: 10" => "1, 0\n";
-    map_many_keys: "m= {}\nfor: i, 1 to 5000;\nm[\"k\" & i]= i\n\ns= 0\nfor: i, 1 to 5000;\ns= s + m[\"k\" & i]\n\nprint:; s, len: m | , m[\"nope\"]" => "12502500, 5000, none\n";
-    map_overwrite_after_growth: "m= {}\nfor: i, 1 to 100;\nm[i]= i\n\nfor: i, 1 to 100;\nm[i]= i * 2\n\nprint:; len: m | , m[1], m[100]" => "100, 2, 200\n";
+    int_unassigned_stays_generic: "define: f, n;\nif: n > 5;\nx= 1;\nend:\nreturn: x\n\nprint:; f: 9 | , f: 1" => "1none\n";
+    int_fallthrough_returns_none: "define: f, n;\nif: n > 5; return: n; end:\nend:\n\nprint:; f: 9 | , f: 1" => "9none\n";
+    int_mutual_recursion: "define: even, n;\nif: n == 0; return: 1; end:\nreturn:; odd:; n - 1\n\ndefine: odd, n;\nif: n == 0; return: 0; end:\nreturn:; even:; n - 1\n\nprint:; even: 10 | , odd: 10" => "10\n";
+    map_many_keys: "m= {}\nfor: i, 1 to 5000;\nm[\"k\" & i]= i\n\ns= 0\nfor: i, 1 to 5000;\ns= s + m[\"k\" & i]\n\nprint:; s, len: m | , m[\"nope\"]" => "125025005000none\n";
+    map_overwrite_after_growth: "m= {}\nfor: i, 1 to 100;\nm[i]= i\n\nfor: i, 1 to 100;\nm[i]= i * 2\n\nprint:; len: m | , m[1], m[100]" => "1002200\n";
     map_keeps_insertion_order: "use: list.rhl\nm= {}\nfor: i, 1 to 12;\nm[13 - i]= i\n\nprint:; keys: m" => "[12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]\n";
-    map_key_kinds: "m= {}\nfor: i, 1 to 20;\nm[i]= i\n\nm[2.5]= \"dec\"\nm[true]= \"bool\"\nm[none]= \"none\"\nm[[1, 2]]= \"list\"\nm[\"7\"]= \"text\"\nprint: m[1.25 + 1.25], m[true], m[none], m[[1, 2]], m[7], m[\"7\"]" => "dec, bool, none, list, 7, text\n";
+    map_key_kinds: "m= {}\nfor: i, 1 to 20;\nm[i]= i\n\nm[2.5]= \"dec\"\nm[true]= \"bool\"\nm[none]= \"none\"\nm[[1, 2]]= \"list\"\nm[\"7\"]= \"text\"\nprint: m[1.25 + 1.25], m[true], m[none], m[[1, 2]], m[7], m[\"7\"]" => "decboolnonelist7text\n";
     map_equality_ignores_order: "a= {}\nb= {}\nfor: i, 1 to 50;\na[i]= i\n\nfor: i, 1 to 50;\nb[51 - i]= 51 - i\n\nprint: a == b" => "true\n";
-    map_cst_large: "use: list.rhl\na= {}\nfor: i, 1 to 50;\na[i]= i\n\nb= a, cst\na[99]= 1\nprint:; b[37], has: b, 99" => "37, false\n";
-    map_through_channel: "use: list.rhl\nc= channel:\na= {}\nfor: i, 1 to 50;\na[\"k\" & i]= i\n\nsend: c, a\nb= receive: c\nprint:; b[\"k42\"], has: b, \"k7\"" => "42, true\n";
-    map_from_json: "use: json.rhl\nm= parse_json: \"[1]\"\nt= {}\nfor: i, 1 to 30;\nt[\"k\" & i]= i\n\nj= to_json: t\nu= parse_json: j\nprint: u[\"k29\"], u == t" => "29, true\n";
-    cst_record_copies_its_source: "struct: P;\nx= 1\n\na= P:\nb= a, cst\na.x= 2\nprint: a.x, b.x" => "2, 1\n";
-    cst_copies_its_source: "a= [[1]]\nb= a, cst\npush: a[0], 2\npush: a, 3\nprint: a, b" => "[[1, 2], 3], [[1]]\n";
-    cst_is_readable: "x= {a: [1, 2]}, cst\nprint:; x.a[1], len: x.a" => "2, 2\n";
+    map_cst_large: "use: list.rhl\na= {}\nfor: i, 1 to 50;\na[i]= i\n\nb= a, cst\na[99]= 1\nprint:; b[37], has: b, 99" => "37false\n";
+    map_through_channel: "use: list.rhl\nc= channel:\na= {}\nfor: i, 1 to 50;\na[\"k\" & i]= i\n\nsend: c, a\nb= receive: c\nprint:; b[\"k42\"], has: b, \"k7\"" => "42true\n";
+    map_from_json: "use: json.rhl\nm= parse_json: \"[1]\"\nt= {}\nfor: i, 1 to 30;\nt[\"k\" & i]= i\n\nj= to_json: t\nu= parse_json: j\nprint: u[\"k29\"], u == t" => "29true\n";
+    cst_record_copies_its_source: "struct: P;\nx= 1\n\na= P:\nb= a, cst\na.x= 2\nprint: a.x, b.x" => "21\n";
+    cst_copies_its_source: "a= [[1]]\nb= a, cst\npush: a[0], 2\npush: a, 3\nprint: a, b" => "[[1, 2], 3][[1]]\n";
+    cst_is_readable: "x= {a: [1, 2]}, cst\nprint:; x.a[1], len: x.a" => "22\n";
     cst_self_reference: "a= [1]\npush: a, a\nb= a, cst\nprint:; len: b[1]" => "2\n";
-    loop_region_top_level: "s= 0\nfor: i, 1 to 100000;\ns= s + i % 7\n\nprint: s, i" => "300000, 100000\n";
+    loop_region_top_level: "s= 0\nfor: i, 1 to 100000;\ns= s + i % 7\n\nprint: s, i" => "300000100000\n";
     loop_region_non_int_falls_back: "s= 0.5\nfor: i, 1 to 10;\ns= s + i\n\nprint: s" => "55.5\n";
     split_ranges_reused_name: "define: f, n;\nx= n * 2;\ny= x + 1;\nx= n + 10;\nreturn: x * y\n\nprint:; f: 3" => "91\n";
     loop_invariant_in_loop: "define: f, a, n;\ns= 0;\nfor: i, 1 to n;\ns= s + a * 3 + i;\nend:\nreturn: s\n\nprint:; f: 5, 100" => "6550\n";
-    free_temporaries_under_gc: "n= 0\nkeep= \"\"\nfor: i, 1 to 300000;\nt= \"a\" & i & \"-\" & i;\nif: i == 7; keep= t; end:\nif: \"x\" & i == \"x300000\"; n= n + 1; end:\nend:\nprint: keep, t, n" => "a7-7, a300000-300000, 1\n";
+    free_temporaries_under_gc: "n= 0\nkeep= \"\"\nfor: i, 1 to 300000;\nt= \"a\" & i & \"-\" & i;\nif: i == 7; keep= t; end:\nif: \"x\" & i == \"x300000\"; n= n + 1; end:\nend:\nprint: keep, t, n" => "a7-7a300000-3000001\n";
     parallel_sum: "define: w, v;\nt= 0;\nfor: q, 1 to 3000;\nt= t + v * q % 97;\nend:\nreturn: t\n\ns= 0\nfor: i, 1 to 4000;\ns= s + w: i | ;\nend:\nprint: s" => "570272191\n";
     parallel_descending: "s= 5\nfor: i, 1 to 0;\nif: i % 3 == 1;\ns= s + i;\nelse;\ns= s + 2;\nend:\nend:\nprint: s" => "5\n";
-    unfolded_recurrence: "define: f, n;\nif: n < 2; return: n; end:\nreturn:; f: n - 1 | + f: n - 2\n\nprint:; f: -3 | , f: 1 | , f: 2 | , f: 3 | , f: 40" => "-3, 1, 1, 2, 102334155\n";
-    bytes_build: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes:\nadd_bytes: b, \"AB\"\nadd_bytes: b, 255\nadd_bytes: b, [1, 2]\nprint: b\nprint:; len: b | , b[2], type: b" => "bytes[41 42 ff 01 02]\n5, 255, bytes\n";
-    bytes_numbers: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: 8\nset_int: b, 0, -2, 4\nprint:; get_int: b, 0, 4\nset_int: b, 0, -123456789012, 8\nprint:; get_int: b, 0, 8\nadd_int: b, 4660, 2\nprint:; get_int: b, 8, 1 | , get_int: b, 9, 1" => "4294967294\n-123456789012\n52, 18\n";
-    bytes_grow: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes:\nfor: i, 1 to 200000;\nadd_int: b, i, 4;\nend:\nprint:; len: b | , get_int: b, 799996, 4" => "800000, 200000\n";
-    bytes_compare_slice: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: \"hello\"\nc= slice_bytes: b, 1, 4\nprint:; text_of: c | , c == bytes: \"ell\"\nb[0]= 72\nprint:; text_of: b" => "ell, true\nHello\n";
+    unfolded_recurrence: "define: f, n;\nif: n < 2; return: n; end:\nreturn:; f: n - 1 | + f: n - 2\n\nprint:; f: -3 | , f: 1 | , f: 2 | , f: 3 | , f: 40" => "-3112102334155\n";
+    bytes_build: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes:\nadd_bytes: b, \"AB\"\nadd_bytes: b, 255\nadd_bytes: b, [1, 2]\nprint: b\nprint:; len: b | , b[2], type: b" => "bytes[41 42 ff 01 02]\n5255bytes\n";
+    bytes_numbers: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: 8\nset_int: b, 0, -2, 4\nprint:; get_int: b, 0, 4\nset_int: b, 0, -123456789012, 8\nprint:; get_int: b, 0, 8\nadd_int: b, 4660, 2\nprint:; get_int: b, 8, 1 | , get_int: b, 9, 1" => "4294967294\n-123456789012\n5218\n";
+    bytes_grow: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes:\nfor: i, 1 to 200000;\nadd_int: b, i, 4;\nend:\nprint:; len: b | , get_int: b, 799996, 4" => "800000200000\n";
+    bytes_compare_slice: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: \"hello\"\nc= slice_bytes: b, 1, 4\nprint:; text_of: c | , c == bytes: \"ell\"\nb[0]= 72\nprint:; text_of: b" => "elltrue\nHello\n";
     bytes_bad_utf8: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; text_of:; bytes: [104, 255]" => "fail: these bytes are not valid text (the byte at 1 is not UTF-8)\n";
     bytes_loop_json: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: [7, 8]\nfor: x, b;\nprint: x;\nend:\nprint:; to_json: b" => "7\n8\n[7,8]\n";
-    bytes_cst_copies: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\na= bytes: [1]\nb= a, cst\na[0]= 9\nprint: a, b" => "bytes[09], bytes[01]\n";
+    bytes_cst_copies: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\na= bytes: [1]\nb= a, cst\na[0]= 9\nprint: a, b" => "bytes[09]bytes[01]\n";
     bytes_channel: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nc= channel:\nsend:; c, bytes: [1, 2, 3]\nprint:; receive: c" => "bytes[01 02 03]\n";
-    bits: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; bit_and: 12, 10 | , bit_or: 12, 10 | , bit_xor: 12, 10 | , bit_not: 0 | , shift_left: 1, 40 | , shift_right: -16, 2" => "8, 14, 6, -1, 1099511627776, -4\n";
-    characters: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; code_of: \"A\" | , code_of: \"é\" | , char_of: 9731" => "65, 233, ☃\n";
+    bits: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; bit_and: 12, 10 | , bit_or: 12, 10 | , bit_xor: 12, 10 | , bit_not: 0 | , shift_left: 1, 40 | , shift_right: -16, 2" => "8146-11099511627776-4\n";
+    characters: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; code_of: \"A\" | , code_of: \"é\" | , char_of: 9731" => "65233☃\n";
     print_self_list: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\na= [1]\npush: a, a\nprint: a" => "[1, [...]]\n";
     print_self_map: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nm= {a: 1}\nm.me= m\nprint: m" => "{a: 1, me: {...}}\n";
     print_shared_not_cycle: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\na= [1]\nprint: [a, a]" => "[[1], [1]]\n";
     json_self: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\na= [1]\npush: a, a\nprint:; to_json: a" => "fail: to_json: the value contains itself\n";
     json_surrogates: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; parse_json: \"\\\"\\\\ud83d\\\\ude00\\\"\"" => "😀\n";
-    pow_huge_exponent: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; pow: 1, 4000000000000 | , pow: -1, 4000000000001 | , pow: 3, 13 | , pow: 1.5, 3" => "1, -1, 1594323, 3.375\n";
-    eq_self_containing: "a= []\npush: a, a\nb= []\npush: b, b\nc= [1]\npush: c, c\nprint: a == b, a == c" => "true, false\n";
+    pow_huge_exponent: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprint:; pow: 1, 4000000000000 | , pow: -1, 4000000000001 | , pow: 3, 13 | , pow: 1.5, 3" => "1-115943233.375\n";
+    eq_self_containing: "a= []\npush: a, a\nb= []\npush: b, b\nc= [1]\npush: c, c\nprint: a == b, a == c" => "truefalse\n";
     number_too_big_is_a_fail: "print:; number: \"99999999999999999999\"" => "fail: '99999999999999999999' is too big for an int\n";
     decimal_many_places: "print: 0.000000000000000123 * 0.000000000000000001 * 0.000000000000000001" => "0.000000000000000000000000000000000000000000000000000123\n";
     simd_modsum: "s= 0\nk= 3\nfor: j, 1 to 100003;\ns= s + k * j % 97\n\nprint: s" => "4800063\n";
@@ -186,7 +186,7 @@ fn lexer_and_parser_edge_cases() {
     let (ok, out, err) = run(path.to_str().unwrap());
     let _ = fs::remove_file(&path);
     assert!(ok, "{err}");
-    assert_eq!(out, "a // not a comment, [1, 2], {k: 1}\n");
+    assert_eq!(out, "a // not a comment[1, 2]{k: 1}\n");
 }
 
 #[test]
@@ -341,7 +341,7 @@ print: e.status, e.body
 print:; get: "file:///etc/passwd""#)).unwrap();
     let (ok, out, err) = run(path.to_str().unwrap());
     assert!(ok, "{err}");
-    let expected = "200, line one\nline two\n404, nothing here\n201, application/json {\"name\":\"rhyst\"}\n201, application/x-www-form-urlencoded x=1\n";
+    let expected = "200line one\nline two\n404nothing here\n201application/json {\"name\":\"rhyst\"}\n201application/x-www-form-urlencoded x=1\n";
     assert!(out.starts_with(expected), "{out}");
     assert!(out.contains("is not a web address"), "{out}");
     fs::remove_dir_all(&dir).unwrap();
@@ -402,7 +402,7 @@ image: 0, 0, "{d}/a.bmp"
 print:; screenshot: "{d}/b.bmp"
 "##)).unwrap();
     let out = Command::new(rhyst()).arg("run").arg(&src).env("RHYST_GUI", "headless").output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout).replace('\r', ""), "true, true, 150, false, 100, 80\ntrue\n", "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).replace('\r', ""), "truetrue150false10080\ntrue\n", "{}", String::from_utf8_lossy(&out.stderr));
     let a = fs::read(dir.join("a.bmp")).unwrap();
     let at = |x: usize, y: usize| &a[54 + (y * 100 + x) * 4..][..3];
     assert_eq!(at(50, 40), [0, 255, 0]);
@@ -500,7 +500,7 @@ print:; image: 0, 0, "{d}/bad.png"
 print:; animate: "k", 7, 1000 | , every: 1000000 | , ask: "sure?"
 screenshot: "{d}/a.bmp""##));
     let text = String::from_utf8_lossy(&out.stdout).replace('\r', "");
-    assert_eq!(text, format!("false, false\ntrue, y\nq, n\nhi, false\nfail: {d}/bad.png is not a picture that can be shown. Use a .png (not interlaced) or an uncompressed .bmp\n7, false, false\n"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(text, format!("falsefalse\ntruey\nqn\nhifalse\nfail: {d}/bad.png is not a picture that can be shown. Use a .png (not interlaced) or an uncompressed .bmp\n7falsefalse\n"), "{}", String::from_utf8_lossy(&out.stderr));
     let a = fs::read(dir.join("a.bmp")).unwrap();
     let at = |x: usize, y: usize| &a[54 + (y * 300 + x) * 4..][..3];
     assert_eq!(at(12, 12), [0, 0, 255], "first button fills the column");
@@ -553,7 +553,7 @@ picked= pick_file:
 print:; "[" & chosen & picked & "]"
 "##));
     let text = String::from_utf8_lossy(&out.stdout).replace('\r', "");
-    assert_eq!(text, "1, 2\n20\n40\nfalse, true, 40\nkept\n[]\n", "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(text, "12\n20\n40\nfalsetrue40\nkept\n[]\n", "{}", String::from_utf8_lossy(&out.stderr));
     let pixel = |name: &str| fs::read(dir.join(name)).unwrap()[54..57].to_vec();
     assert_eq!(pixel("a.bmp"), [255, 0, 0]);
     assert_eq!(pixel("b.bmp"), [0, 0, 255]);

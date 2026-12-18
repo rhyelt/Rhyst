@@ -1803,7 +1803,7 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         // ---- standard ----
         100 => {
             let mut o = String::new();
-            for (i, x) in a.iter().enumerate() { if i > 0 { o.push_str(", ") } show(*x, &mut o, false) }
+            for x in a.iter() { show(*x, &mut o, false) }
             o.push('\n'); out(1, o.as_bytes()); NONE
         }
         101 => int(match kind(a[0]) {
@@ -2018,7 +2018,7 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         // ---- console ----
         280 | 281 => {
             let mut o = String::new();
-            for (i, x) in a.iter().enumerate() { if i > 0 { o.push_str(", ") } show(*x, &mut o, false) }
+            for x in a.iter() { show(*x, &mut o, false) }
             if op == 281 { o.push('\n') }
             out(op - 279, o.as_bytes()); NONE
         }

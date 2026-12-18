@@ -18,7 +18,7 @@ Rect: w, h; print:; multiply: w, h;
 Empty; print: "nothing"
 
 p= Player: "rhyel", 5
-print: p.name, p.level
+print: p.name, ", ", p.level
 p.level= p.level + 1
 print: p
 show:; Shape.Circle: 5
