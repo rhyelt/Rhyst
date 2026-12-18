@@ -2268,18 +2268,18 @@ end:
 // Jumps that cross or end on a 32-byte boundary fall out of the uop cache on many Intel CPUs, //
 // so pad until the instructions from `from` plus `extra` bytes fit. //
 define: fit, from, extra;
-  end_at= here: |;
+  end_at= len: CODE;
   size= end_at - from + extra;
   used= from % 32;
   if: used + size >= 32;
     pad= 32 - used;
     nops= ["90", "6690", "0f1f00", "0f1f4000", "0f1f440000", "660f1f440000", "0f1f8000000000", "0f1f840000000000", "660f1f840000000000"];
     tail= slice_bytes: CODE, from, end_at;
-    global CODE= slice_bytes: CODE, 0, from;
+    cut_bytes: CODE, from;
     filled= 0;
     while: filled < pad;
       take= smaller: pad - filled, 9;
-      h: nops[take - 1];
+      add_hex: CODE, nops[take - 1];
       filled= filled + take;
     end:
     add_bytes: CODE, tail;
@@ -2288,14 +2288,14 @@ define: fit, from, extra;
 end:
 
 define: asm_jcc, cc;
-  at= here: |;
+  at= len: CODE;
   fit: at, 6;
   at= jcc: cc;
   return: at
 end:
 
 define: asm_jmp;
-  at= here: |;
+  at= len: CODE;
   fit: at, 5;
   at= jmp: |;
   return: at
@@ -2305,19 +2305,19 @@ end:
 define: rm, A, opcode, reg, l;
   if: l[0] == "r";
     x= rex: reg, l[1];
-    byte: x;
-    h: opcode;
+    add_bytes: CODE, x;
+    add_hex: CODE, opcode;
     a= low3: reg;
     b= low3: l[1];
-    byte: 192 + a * 8 + b;
+    add_bytes: CODE, 192 + a * 8 + b;
   else;
     hi= shift_right: reg, 3;
-    byte: 72 + hi * 4;
-    h: opcode;
+    add_bytes: CODE, 72 + hi * 4;
+    add_hex: CODE, opcode;
     a= low3: reg;
-    byte: 132 + a * 8;
-    byte: 36;
-    d32: 8 * l[1] + A["pushed"];
+    add_bytes: CODE, 132 + a * 8;
+    add_bytes: CODE, 36;
+    add_int: CODE, 8 * l[1] + A["pushed"], 4;
   end:
   return: none
 end:
@@ -2348,14 +2348,14 @@ define: asm_load, A, reg, o;
     lo3= low3: reg;
     short= fits32: o;
     if: short;
-      byte: 72 + hi;
-      byte: 199;
-      byte: 192 + lo3;
+      add_bytes: CODE, 72 + hi;
+      add_bytes: CODE, 199;
+      add_bytes: CODE, 192 + lo3;
       t= tagged32: o;
-      d32: t;
+      add_int: CODE, t, 4;
     else;
-      byte: 72 + hi;
-      byte: 184 + lo3;
+      add_bytes: CODE, 72 + hi;
+      add_bytes: CODE, 184 + lo3;
       tagged: o[1];
     end:
   end:
@@ -2392,11 +2392,11 @@ define: alu, A, digit, reg, o;
     if: short;
       hi= shift_right: reg, 3;
       lo3= low3: reg;
-      byte: 72 + hi;
-      byte: 129;
-      byte: 192 + digit * 8 + lo3;
+      add_bytes: CODE, 72 + hi;
+      add_bytes: CODE, 129;
+      add_bytes: CODE, 192 + digit * 8 + lo3;
       t= tagged32: o;
-      d32: t;
+      add_int: CODE, t, 4;
     else;
       tmp= 1;
       if: reg == 1;
@@ -2417,10 +2417,10 @@ define: load_magic, m;
     short= true;
   end:
   if: short;
-    h: "48c7c0";
+    add_hex: CODE, "48c7c0";
     add_int: CODE, lo32, 4;
   else;
-    h: "48b8";
+    add_hex: CODE, "48b8";
     emit_magic_value: m;
   end:
   return: none
@@ -2488,7 +2488,7 @@ define: asm_ins, A, i;
       asm_store: A, d, reg;
     elif: op == "mul";
       asm_load: A, 0, a;
-      h: "48d1f8";
+      add_hex: CODE, "48d1f8";
       if: b[0] == "v";
         rm: A, "0faf", 0, loc[b[1]];
       else;
@@ -2500,14 +2500,14 @@ define: asm_ins, A, i;
     else;
       asm_load: A, 0, a;
       asm_load: A, 1, b;
-      h: "4885c9";
+      add_hex: CODE, "4885c9";
       trap_if: A, "84";
-      h: "4889c24809ca48c1ea20";
+      add_hex: CODE, "4889c24809ca48c1ea20";
       wide= asm_jcc: "85";
-      h: "31d2f7f189d0";
+      add_hex: CODE, "31d2f7f189d0";
       done= asm_jmp: |;
       land: wide;
-      h: "489948f7f94889d0";
+      add_hex: CODE, "489948f7f94889d0";
       land: done;
       asm_store: A, d, 0;
     end:
@@ -2515,17 +2515,17 @@ define: asm_ins, A, i;
     mg= magic: i[3];
     asm_load: A, 1, i[2];
     load_magic: mg[0];
-    h: "48f7e9";
+    add_hex: CODE, "48f7e9";
     if: mg[0][0] >= 2147483648;
-      h: "4801ca";
+      add_hex: CODE, "4801ca";
     end:
     if: mg[1] > 0;
-      h: "48c1fa";
-      byte: mg[1];
+      add_hex: CODE, "48c1fa";
+      add_bytes: CODE, mg[1];
     end:
-    h: "4889c848c1e83f4801c2";
+    add_hex: CODE, "4889c848c1e83f4801c2";
     asm_load: A, 0, ["i", i[3]];
-    h: "480fafd04889c84829d0";
+    add_hex: CODE, "480fafd04889c84829d0";
     asm_store: A, i[1], 0;
   elif: k == "modstep";
     reg= home_reg: A, i[1];
@@ -2538,47 +2538,47 @@ define: asm_ins, A, i;
   elif: k == "rt";
     n= len: i[4];
     if: i[3] != none;
-      h: "488d05";
-      at= here: |;
+      add_hex: CODE, "488d05";
+      at= len: CODE;
       rel= A["chunks"][i[3]] - at - 4;
-      d32: rel;
-      h: "50";
+      add_int: CODE, rel, 4;
+      add_hex: CODE, "50";
       A["pushed"]= A["pushed"] + 8;
       n= n + 1;
     end:
     for: o, i[4];
       asm_load: A, 0, o;
-      h: "48ffc050";
+      add_hex: CODE, "48ffc050";
       A["pushed"]= A["pushed"] + 8;
     end:
-    h: "4c89ffbe";
-    d32: i[2];
-    h: "4889e2b9";
-    d32: n;
-    h: "4889e04883e4f0505041ff175c";
-    h: "4881c4";
-    d32: 8 * n;
+    add_hex: CODE, "4c89ffbe";
+    add_int: CODE, i[2], 4;
+    add_hex: CODE, "4889e2b9";
+    add_int: CODE, n, 4;
+    add_hex: CODE, "4889e04883e4f0505041ff175c";
+    add_hex: CODE, "4881c4";
+    add_int: CODE, 8 * n, 4;
     A["pushed"]= A["pushed"] - 8 * n;
     asm_store: A, i[1], 0;
   elif: k == "loadbuf";
     asm_load: A, 1, ["v", i[2]];
-    h: "488b81";
-    d32: 8 * i[3];
-    h: "48ffc8";
+    add_hex: CODE, "488b81";
+    add_int: CODE, 8 * i[3], 4;
+    add_hex: CODE, "48ffc8";
     asm_store: A, i[1], 0;
   elif: k == "storebuf";
     asm_load: A, 0, ["v", i[2]];
-    h: "a801";
+    add_hex: CODE, "a801";
     skip= asm_jcc: "85";
-    h: "48ffc0";
+    add_hex: CODE, "48ffc0";
     asm_load: A, 1, ["v", i[1]];
-    h: "488981";
-    d32: 8 * i[3];
+    add_hex: CODE, "488981";
+    add_int: CODE, 8 * i[3], 4;
     land: skip;
   elif: k == "call";
     for: o, i[3];
       asm_load: A, 0, o;
-      h: "50";
+      add_hex: CODE, "50";
       A["pushed"]= A["pushed"] + 8;
     end:
     j= len: i[3];
@@ -2587,10 +2587,10 @@ define: asm_ins, A, i;
       pop_reg: NAT_ARGS[j];
       A["pushed"]= A["pushed"] - 8;
     end:
-    h: "e8";
-    at= here: |;
+    add_hex: CODE, "e8";
+    at= len: CODE;
     push: CALLS, [at, "fast/" & i[2]];
-    d32: 0;
+    add_int: CODE, 0, 4;
     asm_store: A, i[1], 0;
   end:
   return: none
@@ -2604,7 +2604,7 @@ define: emit_ir, lo;
     over= jmp: |;
     lo["chunks"]= [];
     for: c, nested;
-      at= here: |;
+      at= len: CODE;
       push: chunks, at;
       emit_ir: c;
     end:
@@ -2678,10 +2678,10 @@ define: emit_ir, lo;
     push_reg: r;
   end:
   if: slots > 0;
-    h: "4881ec";
-    d32: 8 * slots;
+    add_hex: CODE, "4881ec";
+    add_int: CODE, 8 * slots, 4;
   end:
-  h: "493b6718";
+  add_hex: CODE, "493b6718";
   trap_if: A, "86";
   // Move the arguments into their allocated homes, all at once. //
   params= lo["params"];
@@ -2694,7 +2694,7 @@ define: emit_ir, lo;
   end:
   while: j > 0;
     j= j - 1;
-    h: "58";
+    add_hex: CODE, "58";
     A["pushed"]= A["pushed"] - 8;
     asm_store: A, params[j], 0;
   end:
@@ -2708,7 +2708,7 @@ define: emit_ir, lo;
     if: k + 1 < nl;
       next= layout[k + 1];
     end:
-    at_of[b]= here: |;
+    at_of[b]= len: CODE;
     for: ins, blocks[b][0];
       asm_ins: A, ins;
     end:
@@ -2716,7 +2716,7 @@ define: emit_ir, lo;
     e= t[0];
     goto_to= none;
     if: e == "bail";
-      h: "498b6720c3";
+      add_hex: CODE, "498b6720c3";
     elif: e == "jmp";
       goto_to= t[1];
     elif: e == "br";
@@ -2733,7 +2733,7 @@ define: emit_ir, lo;
         asm_load: A, 0, x;
       end:
       // A compare and its jump fuse into one uop, so they are aligned as a unit. //
-      start= here: |;
+      start= len: CODE;
       alu: A, 7, left, t[3];
       fit: start, 6;
       if: t[4] == next;
@@ -2748,16 +2748,16 @@ define: emit_ir, lo;
     elif: e == "div";
       asm_load: A, 0, t[1];
       asm_load: A, 1, t[2];
-      h: "4889c24809ca48c1ea35";
+      add_hex: CODE, "4889c24809ca48c1ea35";
       wide= asm_jcc: "85";
-      h: "4885c9";
+      add_hex: CODE, "4885c9";
       trap_if: A, "84";
-      h: "660fefc0f2480f2ac0";
-      h: "660fefc9f2480f2ac9";
-      h: "f20f5ec1";
-      h: "f2480f2cd0";
-      h: "660fefd2f2480f2ad2";
-      h: "660f2ed0";
+      add_hex: CODE, "660fefc0f2480f2ac0";
+      add_hex: CODE, "660fefc9f2480f2ac9";
+      add_hex: CODE, "f20f5ec1";
+      add_hex: CODE, "f2480f2cd0";
+      add_hex: CODE, "660fefd2f2480f2ad2";
+      add_hex: CODE, "660f2ed0";
       if: t[3] == next;
         at= asm_jcc: "85";
         push: jumps, [at, t[4]];
@@ -2770,9 +2770,9 @@ define: emit_ir, lo;
         push: jumps, [at, t[4]];
       end:
       land: wide;
-      h: "4885c9";
+      add_hex: CODE, "4885c9";
       trap_if: A, "84";
-      h: "489948f7f94885d2";
+      add_hex: CODE, "489948f7f94885d2";
       at= asm_jcc: "84";
       push: jumps, [at, t[3]];
       goto_to= t[4];
@@ -2787,15 +2787,15 @@ define: emit_ir, lo;
     elif: e == "ret";
       asm_load: A, 0, t[1];
       if: slots > 0;
-        h: "4881c4";
-        d32: 8 * slots;
+        add_hex: CODE, "4881c4";
+        add_int: CODE, 8 * slots, 4;
       end:
       j= len: saved;
       while: j > 0;
         j= j - 1;
         pop_reg: saved[j];
       end:
-      h: "c3";
+      add_hex: CODE, "c3";
     end:
     if: goto_to != none and goto_to != next;
       at= asm_jmp: |;
@@ -2809,7 +2809,7 @@ define: emit_ir, lo;
   for: t, A["traps"];
     land: t;
   end:
-  h: "498b6720c3";
+  add_hex: CODE, "498b6720c3";
   return: none
 end:
 
@@ -3043,7 +3043,7 @@ define: loop_region, s;
   for: v, R["vars"];
     if: R["inputs"][v] == true;
       load: slots[j];
-      h: "a801";
+      add_hex: CODE, "a801";
       at= jcc: "84";
       push: generic, at;
     end:
@@ -3056,23 +3056,23 @@ define: loop_region, s;
     push_rax: |;
   end:
   restore= "418f4720415e415d415c5b5d";
-  h: "4889e2";
-  h: "5553415441554156";
-  h: "41ff772052";
-  h: "488d05";
-  bail= here: |;
-  d32: 0;
-  h: "5049896720";
-  h: "4889d7e8";
-  call_at= here: |;
-  d32: 0;
-  h: "4883c410";
-  h: restore;
+  add_hex: CODE, "4889e2";
+  add_hex: CODE, "5553415441554156";
+  add_hex: CODE, "41ff772052";
+  add_hex: CODE, "488d05";
+  bail= len: CODE;
+  add_int: CODE, 0, 4;
+  add_hex: CODE, "5049896720";
+  add_hex: CODE, "4889d7e8";
+  call_at= len: CODE;
+  add_int: CODE, 0, 4;
+  add_hex: CODE, "4883c410";
+  add_hex: CODE, restore;
   j= 0;
   for: v, R["vars"];
     if: R["assigned"][v] == true;
-      h: "488b8424";
-      d32: 8 * j;
+      add_hex: CODE, "488b8424";
+      add_int: CODE, 8 * j, 4;
       store: slots[j];
     end:
     j= j + 1;
@@ -3080,8 +3080,8 @@ define: loop_region, s;
   drop_stack: n;
   done= jmp: |;
   land: bail;
-  h: "5a";
-  h: restore;
+  add_hex: CODE, "5a";
+  add_hex: CODE, restore;
   drop_stack: n;
   to_generic= jmp: |;
   land: call_at;

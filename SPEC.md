@@ -56,7 +56,10 @@ Enable with `use: name.rhl`. `standard` is always on.
   - `add_bytes: b, x` appends a byte, text, a list or bytes
   - `add_int: b, n, size`, `set_int: b, at, n, size`, `get_int: b, at, size` handle little-endian numbers of 1, 2, 4 or 8
     bytes. `get_int` is unsigned for 1, 2 and 4 and signed for 8; 8 bytes that don't fit a 63-bit int are an error.
-  - `slice_bytes: b, from, to`, `text_of: b` (a fail value if not UTF-8)
+  - `slice_bytes: b, from, to`, `text_of: b` or `text_of: b, from, to` (a fail value if not UTF-8)
+  - `add_hex: b, "4889e2"` appends bytes written as hex pairs
+  - `skip_bytes: b, from, set` is the first index at or after `from` whose byte is not in the text `set`; `find_byte: b, from, set` is the first whose byte is. A fourth argument `true` counts bytes of 128 and up as in the set. Both give the length of `b` when nothing qualifies
+  - `cut_bytes: b, n` drops everything after the first `n` bytes
   - `read_bytes: path`, `write_bytes: path, b` (also in `storage`)
 - `gui`: windows, drawn into each frame. Linux uses X11 (XWayland on Wayland), Windows uses Win32. See `examples/gui.rhy`.
   - window: `window: title, width, height`, `window_open:`, `frame:` (shows what was drawn, reads input, waits for the next

@@ -43,8 +43,25 @@ fn die(msg: &str) -> ! {
 fn panic(_: &core::panic::PanicInfo) -> ! { die("internal runtime error") }
 #[no_mangle] pub extern "C" fn rust_eh_personality() {}
 #[no_mangle] pub extern "C" fn _Unwind_Resume() -> ! { die("unwind") }
+// Small copies and fills are done with plain moves: "rep movsb" has a start-up cost of dozens of cycles.
+// Volatile accesses keep the compiler from turning these loops back into calls to themselves.
 #[no_mangle] pub unsafe extern "C" fn memcpy(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
-    asm!("rep movsb", inout("rdi") d => _, inout("rsi") s => _, inout("rcx") n => _); d
+    use core::ptr::{read_volatile as rd, write_volatile as wr};
+    if n >= 512 {
+        asm!("rep movsb", inout("rdi") d => _, inout("rsi") s => _, inout("rcx") n => _);
+    } else if n >= 8 {
+        let mut i = 0;
+        while i + 8 <= n { wr(d.add(i) as *mut u64, rd(s.add(i) as *const u64)); i += 8 }
+        // The last word overlaps the one before it, which is harmless.
+        if i < n { wr(d.add(n - 8) as *mut u64, rd(s.add(n - 8) as *const u64)) }
+    } else if n >= 4 {
+        let (a, b) = (rd(s as *const u32), rd(s.add(n - 4) as *const u32));
+        wr(d as *mut u32, a); wr(d.add(n - 4) as *mut u32, b);
+    } else if n > 0 {
+        let (a, b, c) = (rd(s), rd(s.add(n / 2)), rd(s.add(n - 1)));
+        wr(d, a); wr(d.add(n / 2), b); wr(d.add(n - 1), c);
+    }
+    d
 }
 #[no_mangle] pub unsafe extern "C" fn memmove(d: *mut u8, s: *const u8, n: usize) -> *mut u8 {
     if (d as usize) <= s as usize { return memcpy(d, s, n) }
@@ -53,10 +70,24 @@ fn panic(_: &core::panic::PanicInfo) -> ! { die("internal runtime error") }
     d
 }
 #[no_mangle] pub unsafe extern "C" fn memset(d: *mut u8, c: i32, n: usize) -> *mut u8 {
-    asm!("rep stosb", inout("rdi") d => _, inout("rcx") n => _, in("al") c as u8); d
+    use core::ptr::write_volatile as wr;
+    if n >= 512 {
+        asm!("rep stosb", inout("rdi") d => _, inout("rcx") n => _, in("al") c as u8);
+    } else if n >= 8 {
+        let x = (c as u8 as u64) * 0x0101010101010101;
+        let mut i = 0;
+        while i + 8 <= n { wr(d.add(i) as *mut u64, x); i += 8 }
+        if i < n { wr(d.add(n - 8) as *mut u64, x) }
+    } else {
+        for i in 0..n { wr(d.add(i), c as u8) }
+    }
+    d
 }
 #[no_mangle] pub unsafe extern "C" fn memcmp(a: *const u8, b: *const u8, n: usize) -> i32 {
-    for i in 0..n {
+    let mut i = 0;
+    // Whole words that match are skipped; the first that differs is looked at byte by byte.
+    while i + 8 <= n && core::ptr::read_volatile(a.add(i) as *const u64) == core::ptr::read_volatile(b.add(i) as *const u64) { i += 8 }
+    for i in i..n {
         let (x, y) = (core::ptr::read_volatile(a.add(i)), core::ptr::read_volatile(b.add(i)));
         if x != y { return x as i32 - y as i32 }
     }
@@ -118,8 +149,11 @@ pub struct Ctx {
     top: usize, nglobals: usize,
     // Stack to unwind to on an error, while running loop passes ahead of their turn.
     speculating: usize,
-    objs: Vec<usize>, free: [Vec<usize>; 8], since: usize, threshold: usize,
+    // Small objects live in 256 KB chunks of equal slots, sorted by address. Big ones are mapped on their own.
+    chunks: Vec<(usize, usize)>, big: Vec<usize>,
+    free: [Vec<usize>; 8], since: usize, threshold: usize,
 }
+const CHUNK: usize = 1 << 18;
 fn is_int(v: V) -> bool { v & 1 == 1 }
 fn int(i: i64) -> V { ((i << 1) | 1) as u64 }
 fn un(v: V) -> i64 { (v as i64) >> 1 }
@@ -131,26 +165,35 @@ unsafe fn setw(v: V, i: usize, x: u64) { *(v as *mut u64).add(2 + i) = x }
 impl Ctx {
     unsafe fn new(globals: *mut V, n: usize, top: usize, limit: usize) -> Ctx {
         Ctx { rt: rt as usize, globals, loc: 0, limit, bail: 0, top, nglobals: n, speculating: 0,
-              objs: Vec::new(), free: Default::default(), since: 0, threshold: 8 << 20 }
+              chunks: Vec::new(), big: Vec::new(), free: Default::default(), since: 0, threshold: 32 << 20 }
     }
     unsafe fn alloc(&mut self, k: u64, words: usize) -> V {
         let bytes = ((words + 2) * 8 + 15) & !15;
         if self.since > self.threshold { self.gc() }
         let size = if bytes <= 4096 { bytes.next_power_of_two().max(32) } else { (bytes + 4095) & !4095 };
         self.since += size;
+        let mut fresh = false;
         let p = if size <= 4096 {
             let c = size.trailing_zeros() as usize - 5;
             if self.free[c].is_empty() {
-                let chunk = mmap(1 << 18);
-                for q in (chunk..chunk + (1 << 18)).step_by(size) { self.free[c].push(q) }
+                let chunk = mmap(CHUNK);
+                let at = self.chunks.partition_point(|x| x.0 < chunk);
+                self.chunks.insert(at, (chunk, size));
+                // Handed out from the lowest address up.
+                let mut q = chunk + CHUNK;
+                while q > chunk { q -= size; self.free[c].push(q) }
             }
             self.free[c].pop().unwrap()
-        } else { mmap(size) };
-        let listed = *(p as *const u64) == FREED;
-        memset(p as *mut u8, 0, size);
+        } else {
+            let p = mmap(size);
+            self.big.push(p);
+            fresh = true;
+            p
+        };
+        // Pages from the system are already zero.
+        if !fresh { memset(p as *mut u8, 0, size); }
         *(p as *mut u64) = k;
         *(p as *mut u64).add(1) = size as u64;
-        if !listed { self.objs.push(p) }
         p as V
     }
     /// Releases a temporary at the point where the compiler knows it died.
@@ -170,42 +213,70 @@ impl Ctx {
              "mov [{p}+32], r14", "mov [{p}+40], r15", "mov [{p}+48], rdi", "mov [{p}+56], rsi", p = in(reg) regs.as_mut_ptr());
         let sp: usize;
         asm!("mov {}, rsp", out(reg) sp);
-        self.objs.sort_unstable();
-        let mut marked: Vec<bool> = alloc::vec![false; self.objs.len()];
-        let mut work: Vec<usize> = Vec::new();
-        work.extend_from_slice(&regs);
+        self.big.sort_unstable();
+        let mut marks: Vec<Vec<u64>> = self.chunks.iter().map(|c| alloc::vec![0u64; (CHUNK / c.1 + 63) / 64]).collect();
+        let mut big_marked: Vec<bool> = alloc::vec![false; self.big.len()];
+        let mut roots: Vec<usize> = Vec::new();
+        roots.extend_from_slice(&regs);
         let mut p = sp & !7;
-        while p < self.top { work.push(*(p as *const usize)); p += 8 }
-        for i in 0..self.nglobals { work.push(*self.globals.add(i) as usize) }
-        while let Some(x) = work.pop() {
-            let i = self.objs.partition_point(|&o| o <= x);
-            if i == 0 { continue }
-            let o = self.objs[i - 1];
-            let size = *(o as *const usize).add(1);
-            if x >= o + size || marked[i - 1] { continue }
-            marked[i - 1] = true;
+        while p < self.top { roots.push(*(p as *const usize)); p += 8 }
+        for i in 0..self.nglobals { roots.push(*self.globals.add(i) as usize) }
+        let chunks = &self.chunks;
+        let big = &self.big;
+        // The stack and registers may hold pointers into the middle of an object; object fields never do.
+        let mut visit = |x: usize, roots: bool, work: &mut Vec<usize>| {
+            if x < 4096 || (!roots && x & 15 != 0) { return }
+            let i = chunks.partition_point(|c| c.0 <= x);
+            let o;
+            if i > 0 && x < chunks[i - 1].0 + CHUNK {
+                let (base, size) = chunks[i - 1];
+                let slot = (x - base) / size;
+                o = base + slot * size;
+                let k = *(o as *const u64);
+                if k == 0 || k == FREED { return }
+                let (word, bit) = (slot / 64, slot % 64);
+                if marks[i - 1][word] >> bit & 1 == 1 { return }
+                marks[i - 1][word] |= 1 << bit;
+            } else {
+                let j = big.partition_point(|&b| b <= x);
+                if j == 0 { return }
+                o = big[j - 1];
+                if x >= o + *(o as *const usize).add(1) || big_marked[j - 1] { return }
+                big_marked[j - 1] = true;
+            }
             let k = *(o as *const u64);
-            if k == STR || k == DEC || k == CHAN || k == RAW { continue }
+            if k == STR || k == DEC || k == CHAN || k == RAW { return }
+            let size = *(o as *const usize).add(1);
             for j in 2..size / 8 { work.push(*(o as *const usize).add(j)) }
+        };
+        let mut work: Vec<usize> = Vec::new();
+        for x in roots {
+            visit(x, true, &mut work);
+            while let Some(y) = work.pop() { visit(y, false, &mut work) }
         }
         let mut live = 0;
-        let mut i = 0;
-        let free = &mut self.free;
-        self.objs.retain(|&o| {
-            let keep = marked[i]; i += 1;
-            let size = *(o as *const usize).add(1);
-            if *(o as *const u64) == FREED {
-                // Already on a free list.
-                if !keep { *(o as *mut u64) = 0 }
-                return keep
+        for f in self.free.iter_mut() { f.clear() }
+        for (i, &(base, size)) in self.chunks.iter().enumerate() {
+            let c = size.trailing_zeros() as usize - 5;
+            let n = CHUNK / size;
+            for slot in (0..n).rev() {
+                let o = base + slot * size;
+                if marks[i][slot / 64] >> (slot % 64) & 1 == 1 { live += size }
+                else {
+                    if *(o as *const u64) != 0 { *(o as *mut u64) = 0 }
+                    self.free[c].push(o);
+                }
             }
-            if keep { live += size }
-            else if size <= 4096 { free[size.trailing_zeros() as usize - 5].push(o) }
-            else { sys(11, o, size, 0, 0, 0, 0); }
+        }
+        let mut j = 0;
+        self.big.retain(|&o| {
+            let keep = big_marked[j]; j += 1;
+            let size = *(o as *const usize).add(1);
+            if keep { live += size } else { sys(11, o, size, 0, 0, 0, 0); }
             keep
         });
         self.since = 0;
-        self.threshold = live.max(8 << 20);
+        self.threshold = (live * 2).max(32 << 20);
     }
     unsafe fn str(&mut self, s: &str) -> V {
         let v = self.alloc(STR, 1 + (s.len() + 7) / 8);
@@ -214,10 +285,12 @@ impl Ctx {
         v
     }
     unsafe fn list(&mut self, items: &[V]) -> V {
-        let cap = items.len().max(4);
-        let buf = self.alloc(BUF, cap);
+        // The first buffer lives inside the list's own slot, right after its four fields, so
+        // `buf + 16` is where the items start. The slot is scanned whole, so the collector sees them.
+        let l = self.alloc(LIST, 4 + items.len().max(2));
+        let cap = (*(l as *const usize).add(1) - 48) / 8;
+        let buf = l + 32;
         for (i, x) in items.iter().enumerate() { setw(buf, i, *x) }
-        let l = self.alloc(LIST, 3);
         setw(l, 0, items.len() as u64); setw(l, 1, cap as u64); setw(l, 2, buf);
         l
     }
@@ -225,7 +298,10 @@ impl Ctx {
         let (n, cap) = (w(l, 0) as usize, w(l, 1) as usize);
         if n == cap {
             let nb = self.alloc(BUF, cap * 2);
-            for i in 0..n { setw(nb, i, w(w(l, 2), i)) }
+            let old = w(l, 2);
+            for i in 0..n { setw(nb, i, w(old, i)) }
+            // An outgrown inline buffer is cleared so it keeps nothing alive.
+            if old == l + 32 { memset((old as *mut u8).add(16), 0, n * 8); }
             setw(l, 2, nb); setw(l, 1, cap as u64 * 2);
         }
         setw(w(l, 2), n, x); setw(l, 0, n as u64 + 1);
@@ -1227,6 +1303,16 @@ unsafe fn place(c: &Ctx, b: V, at: V, size: usize) -> usize {
     if i < 0 || i + size as i64 > len { c.err(&format!("{} byte{} at {} is outside {} bytes", size, if size == 1 { "" } else { "s" }, i, len)) }
     i as usize
 }
+/// A byte buffer that stays on the stack until it outgrows 128 bytes.
+struct SmallBuf { small: [u8; 128], n: usize, big: Vec<u8> }
+impl SmallBuf {
+    fn new() -> SmallBuf { SmallBuf { small: [0; 128], n: 0, big: Vec::new() } }
+    fn push(&mut self, x: u8) {
+        if self.n < 128 { self.small[self.n] = x; self.n += 1 }
+        else { if self.big.is_empty() { self.big.extend_from_slice(&self.small) } self.big.push(x); self.n += 1 }
+    }
+    fn get(&self) -> &[u8] { if self.n <= 128 { &self.small[..self.n] } else { &self.big } }
+}
 unsafe fn bytes_op(c: &mut Ctx, op: usize, a: &[V]) -> V {
     match op {
         310 => {
@@ -1281,10 +1367,53 @@ unsafe fn bytes_op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             let part = raw(b)[from as usize..to as usize].to_vec();
             c.bytes(&part)
         }
-        316 => match core::str::from_utf8(raw(want(c, a[0], BYTES, "bytes"))) {
+        316 => {
+            let d = raw(want(c, a[0], BYTES, "bytes"));
+            let (from, to) = if a.len() == 3 { (want_int(c, a[1]), want_int(c, a[2])) } else { (0, d.len() as i64) };
+            if from < 0 || to < from || to as usize > d.len() { c.err(&format!("text_of: {} to {} is outside {} bytes", from, to, d.len())) }
+            match core::str::from_utf8(&d[from as usize..to as usize]) {
             Ok(t) => c.str(t),
             Err(e) => c.fail(&format!("these bytes are not valid text (the byte at {} is not UTF-8)", e.valid_up_to())),
-        },
+            }
+        }
+        // add_hex: b, "4889e2" appends the bytes written in hex.
+        319 => {
+            let b = mutable(c, want(c, a[0], BYTES, "bytes"));
+            let t = st(c, a[1]);
+            let mut o = SmallBuf::new();
+            let nib = |x: u8| match x { b'0'..=b'9' => Some(x - b'0'), b'a'..=b'f' => Some(x - b'a' + 10), b'A'..=b'F' => Some(x - b'A' + 10), _ => None };
+            for p in t.as_bytes().chunks(2) {
+                match (nib(p[0]), p.get(1).and_then(|x| nib(*x))) {
+                    (Some(h), Some(l)) => o.push(h << 4 | l),
+                    _ => c.err(&format!("add_hex: '{}' is not hex digits in pairs", t)),
+                }
+            }
+            c.extend(b, o.get());
+            b
+        }
+        // cut_bytes: b, length drops everything after the first `length` bytes.
+        328 => {
+            let b = mutable(c, want(c, a[0], BYTES, "bytes"));
+            let n = want_int(c, a[1]);
+            if n < 0 || n as u64 > w(b, 0) { c.err(&format!("cut_bytes: {} is outside {} bytes", n, w(b, 0))) }
+            setw(b, 0, n as u64);
+            b
+        }
+        // skip_bytes: b, from, "set" gives the first place at or after from that holds a byte not in the set.
+        // find_byte gives the first that is in it. Bytes of 128 and up count as in the set if a fourth parameter is true.
+        326 | 327 => {
+            let d = raw(want(c, a[0], BYTES, "bytes"));
+            let from = want_int(c, a[1]);
+            if from < 0 { c.err(&format!("{} is outside {} bytes", from, d.len())) }
+            let set = st(c, a[2]).as_bytes();
+            let high = a.len() > 3 && a[3] == TRUE;
+            let mut member = [false; 256];
+            for x in set { member[*x as usize] = true }
+            if high { for x in 128..256 { member[x] = true } }
+            let mut i = from as usize;
+            while i < d.len() && member[d[i] as usize] == (op == 326) { i += 1 }
+            int(i as i64)
+        }
         317 => {
             let z = path(c, a[0]);
             let p = a[0];
@@ -1825,7 +1954,7 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         190 => make_executable(c, a[0]),
         150 => code_of(c, a[0]),
         151 => char_of(c, a[0]),
-        310..=318 => bytes_op(c, op, &a),
+        310..=319 | 326..=328 => bytes_op(c, op, &a),
         400..=459 => gui::op(c, op, &a),
         320..=325 => bits_op(c, op, &a),
         244 => command(c, &a),

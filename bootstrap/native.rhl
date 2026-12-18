@@ -408,15 +408,16 @@ define: condition_code, op;
   return: "8d"
 end:
 
+OPPOSITE= {}
+OPPOSITE["84"]= "85"
+OPPOSITE["85"]= "84"
+OPPOSITE["8c"]= "8d"
+OPPOSITE["8d"]= "8c"
+OPPOSITE["8e"]= "8f"
+OPPOSITE["8f"]= "8e"
+
 define: opposite, cc;
-  t= {};
-  t["84"]= "85";
-  t["85"]= "84";
-  t["8c"]= "8d";
-  t["8d"]= "8c";
-  t["8e"]= "8f";
-  t["8f"]= "8e";
-  return: t[cc]
+  return: OPPOSITE[cc]
 end:
 
 define: check_cond, e, set, ok;
@@ -461,22 +462,22 @@ end:
 
 define: nat_mov, dst, src;
   x= rex: src, dst;
-  byte: x;
-  byte: 137;
+  add_bytes: CODE, x;
+  add_bytes: CODE, 137;
   a= low3: src;
   b= low3: dst;
-  byte: 192 + a * 8 + b;
+  add_bytes: CODE, 192 + a * 8 + b;
   return: none
 end:
 
 define: nat_mem, op, reg, base, disp;
   x= rex: reg, base;
-  byte: x;
-  byte: op;
+  add_bytes: CODE, x;
+  add_bytes: CODE, op;
   a= low3: reg;
   b= low3: base;
-  byte: 128 + a * 8 + b;
-  d32: disp;
+  add_bytes: CODE, 128 + a * 8 + b;
+  add_int: CODE, disp, 4;
   return: none
 end:
 
@@ -501,19 +502,19 @@ end:
 
 define: push_reg, r;
   if: r > 7;
-    byte: 65;
+    add_bytes: CODE, 65;
   end:
   x= low3: r;
-  byte: 80 + x;
+  add_bytes: CODE, 80 + x;
   return: none
 end:
 
 define: pop_reg, r;
   if: r > 7;
-    byte: 65;
+    add_bytes: CODE, 65;
   end:
   x= low3: r;
-  byte: 88 + x;
+  add_bytes: CODE, 88 + x;
   return: none
 end:
 
@@ -536,23 +537,23 @@ define: int_entry, f;
   generic= [];
   i= 0;
   while: i < n;
-    h: "f682";
-    d32: 8 * i;
-    h: "01";
+    add_hex: CODE, "f682";
+    add_int: CODE, 8 * i, 4;
+    add_hex: CODE, "01";
     at= jcc: "84";
     push: generic, at;
     i= i + 1;
   end:
-  h: "555341544155415641ff7720" & "52488d05";
-  bail= here: |;
-  d32: 0;
-  h: "5049896720";
+  add_hex: CODE, "555341544155415641ff7720" & "52488d05";
+  bail= len: CODE;
+  add_int: CODE, 0, 4;
+  add_hex: CODE, "5049896720";
   int_call: f, "fast";
-  h: "48ffc04883c410418f4720415e415d415c5b5dc3";
+  add_hex: CODE, "48ffc04883c410418f4720415e415d415c5b5dc3";
   land: bail;
-  h: "5a418f4720415e415d415c5b5d";
+  add_hex: CODE, "5a418f4720415e415d415c5b5d";
   int_call: f, "int";
-  h: "48ffc0c3";
+  add_hex: CODE, "48ffc0c3";
   for: at, generic;
     land: at;
   end:
@@ -568,30 +569,30 @@ define: int_call, f, version;
     last= n - 1 - i;
     nat_mem: 139, r, 10, 8 * last;
     hi= shift_right: r, 3;
-    byte: 72 + hi;
-    byte: 255;
+    add_bytes: CODE, 72 + hi;
+    add_bytes: CODE, 255;
     lo= low3: r;
-    byte: 200 + lo;
+    add_bytes: CODE, 200 + lo;
     i= i + 1;
   end:
-  h: "e8";
-  at= here: |;
+  add_hex: CODE, "e8";
+  at= len: CODE;
   push: CALLS, [at, version & "/" & f[0]];
-  d32: 0;
+  add_int: CODE, 0, 4;
   return: none
 end:
 
 define: int_function, f;
   n= len: f[1];
   if: n <= 4;
-    code= here: |;
+    code= len: CODE;
     calls= len: CALLS;
     fixes= len: DFIX;
     called= int_body: f, NAT_LEAF;
     if: not called;
       return: none;
     end:
-    global CODE= slice_bytes: CODE, 0, code;
+    cut_bytes: CODE, code;
     while: true;
       now= len: CALLS;
       if: now <= calls;
@@ -667,16 +668,16 @@ define: int_body, f, regs;
       saved= 4;
     end:
   end:
-  h: "554889e5";
+  add_hex: CODE, "554889e5";
   i= 0;
   while: i < saved;
     push_reg: NAT_VARS[i];
     i= i + 1;
   end:
-  h: "4881ec";
-  frame= here: |;
-  d32: 0;
-  h: "493b6718";
+  add_hex: CODE, "4881ec";
+  frame= len: CODE;
+  add_int: CODE, 0, 4;
+  add_hex: CODE, "493b6718";
   at= jcc: "86";
   first= f[3];
   body= f[2];
@@ -692,7 +693,7 @@ define: int_body, f, regs;
     i= i + 1;
   end:
   int_block: body, F, saved;
-  h: "0f0b";
+  add_hex: CODE, "0f0b";
   nregs= len: regs;
   spilled= larger: F["max"] - nregs, 0;
   set_int: CODE, frame, 8 * spilled, 4;
@@ -732,8 +733,8 @@ define: base_load, f, e;
   if: src != none;
     nat_mov: 0, src;
   else;
-    h: "48c7c0";
-    d32: e[1] * 2;
+    add_hex: CODE, "48c7c0";
+    add_int: CODE, e[1] * 2, 4;
   end:
   return: none
 end:
@@ -784,15 +785,15 @@ define: int_base_case, f;
   if: src != none;
     nat_mov: 10, src;
   else;
-    h: "49c7c2";
-    d32: r[1] * 2;
+    add_hex: CODE, "49c7c2";
+    add_int: CODE, r[1] * 2, 4;
   end:
-  h: "4c39d0";
+  add_hex: CODE, "4c39d0";
   cc= condition_code: c[1];
   cc= opposite: cc;
   over= jcc: cc;
   base_load: f, value;
-  h: "c3";
+  add_hex: CODE, "c3";
   land: over;
   return: none
 end:
@@ -838,11 +839,11 @@ end:
 
 define: loop_top;
   while: true;
-    at= here: |;
+    at= len: CODE;
     if: at % 32 == 0;
       return: at;
     end:
-    byte: 144;
+    add_bytes: CODE, 144;
   end:
   return: 0
 end:
@@ -868,18 +869,18 @@ define: int_block, body, F, saved;
         at= jmp: |;
         push: F["inlined"][depth - 1], at;
       else;
-        h: "488d65";
+        add_hex: CODE, "488d65";
         back_by= 0;
         if: saved > 0;
           back_by= 256 - 8 * saved;
         end:
-        byte: back_by;
+        add_bytes: CODE, back_by;
         i= saved;
         while: i > 0;
           i= i - 1;
           pop_reg: NAT_VARS[i];
         end:
-        h: "5dc3";
+        add_hex: CODE, "5dc3";
       end:
     elif: k == "break" or k == "continue";
       at= jmp: |;
@@ -946,13 +947,13 @@ define: int_block, body, F, saved;
         land: at;
       end:
       nat_get: 0, a;
-      h: "4883c002";
+      add_hex: CODE, "4883c002";
       last= jcc: "80";
       nat_put: a;
       land: enter;
       nat_get: 1, z;
       nat_get: 0, a;
-      h: "4839c8";
+      add_hex: CODE, "4839c8";
       again= jcc: "8e";
       land_at: again, top;
       for: at, l[0];
@@ -968,7 +969,7 @@ end:
 define: int_operands, l, r, F, saved;
   if: r[0] == "int";
     int_expr: l, F, saved;
-    h: "48b9";
+    add_hex: CODE, "48b9";
     tagged: r[1];
   elif: r[0] == "var";
     int_expr: l, F, saved;
@@ -1002,13 +1003,13 @@ end:
 define: int_expr, e, F, saved;
   k= e[0];
   if: k == "int";
-    h: "48b8";
+    add_hex: CODE, "48b8";
     tagged: e[1];
   elif: k == "var";
     nat_get: 0, F["vars"][e[1]];
   elif: k == "neg";
     int_expr: e[1], F, saved;
-    h: "48f7d8";
+    add_hex: CODE, "48f7d8";
     overflow_check: F;
   elif: k == "bin";
     op= e[1];
@@ -1025,51 +1026,51 @@ define: int_expr, e, F, saved;
     if: imm32;
       int_expr: l, F, saved;
       if: op == "+";
-        h: "4805";
+        add_hex: CODE, "4805";
       else;
-        h: "482d";
+        add_hex: CODE, "482d";
       end:
-      d32: r[1] * 2;
+      add_int: CODE, r[1] * 2, 4;
       overflow_check: F;
     elif: by_constant;
       mg= magic: r[1];
       int_expr: l, F, saved;
       nat_mov: 1, 0;
-      h: "48b8";
+      add_hex: CODE, "48b8";
       emit_magic_value: mg[0];
-      h: "48f7e9";
+      add_hex: CODE, "48f7e9";
       if: mg[0][0] >= 2147483648;
-        h: "4801ca";
+        add_hex: CODE, "4801ca";
       end:
       if: mg[1] > 0;
-        h: "48c1fa";
-        byte: mg[1];
+        add_hex: CODE, "48c1fa";
+        add_bytes: CODE, mg[1];
       end:
-      h: "4889c848c1e83f4801c2";
-      h: "48b8";
+      add_hex: CODE, "4889c848c1e83f4801c2";
+      add_hex: CODE, "48b8";
       tagged: r[1];
-      h: "480fafd04889c84829d0";
+      add_hex: CODE, "480fafd04889c84829d0";
     else;
       int_operands: l, r, F, saved;
       if: op == "+";
-        h: "4801c8";
+        add_hex: CODE, "4801c8";
         overflow_check: F;
       elif: op == "-";
-        h: "4829c8";
+        add_hex: CODE, "4829c8";
         overflow_check: F;
       elif: op == "*";
-        h: "48d1f9480fafc1";
+        add_hex: CODE, "48d1f9480fafc1";
         overflow_check: F;
       else;
-        h: "4885c9";
+        add_hex: CODE, "4885c9";
         at= jcc: "84";
         push: F["traps"], [at, F["line"], 36];
-        h: "4889c24809ca48c1ea20";
+        add_hex: CODE, "4889c24809ca48c1ea20";
         wide= jcc: "85";
-        h: "31d2f7f189d0";
+        add_hex: CODE, "31d2f7f189d0";
         done= jmp: |;
         land: wide;
-        h: "489948f7f94889d0";
+        add_hex: CODE, "489948f7f94889d0";
         land: done;
       end:
     end:
@@ -1096,10 +1097,10 @@ define: int_expr, e, F, saved;
       i= i - 1;
       pop_reg: NAT_ARGS[i];
     end:
-    h: "e8";
-    at= here: |;
+    add_hex: CODE, "e8";
+    at= len: CODE;
     push: CALLS, [at, "int/" & e[1]];
-    d32: 0;
+    add_int: CODE, 0, 4;
   end:
   return: none
 end:
@@ -1136,11 +1137,11 @@ define: int_cond, e, when, out, F, saved;
     imm32= is_small: e[3];
     if: imm32;
       int_expr: e[2], F, saved;
-      h: "483d";
-      d32: e[3][1] * 2;
+      add_hex: CODE, "483d";
+      add_int: CODE, e[3][1] * 2, 4;
     else;
       int_operands: e[2], e[3], F, saved;
-      h: "4839c8";
+      add_hex: CODE, "4839c8";
     end:
     cc= condition_code: op;
     if: not when;
@@ -1150,7 +1151,7 @@ define: int_cond, e, when, out, F, saved;
     push: out, at;
   else;
     int_expr: e, F, saved;
-    h: "4885c0";
+    add_hex: CODE, "4885c0";
     cc= "84";
     if: when;
       cc= "85";

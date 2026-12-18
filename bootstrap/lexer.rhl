@@ -6,8 +6,6 @@ use: console.rhl
 FILE= ""
 FLINES= []
 OFFSET= 0
-CH= []
-N= 0
 
 define: file_error, l, m;
   t= "";
@@ -24,48 +22,36 @@ define: file_error, l, m;
   return: none
 end:
 
-define: at, i;
-  if: i >= N;
-    return: "";
-  end:
-  return: CH[i + 1]
-end:
+// What each byte starts: 1 new line, 2 blank, 3 slash, 4 quote, 5 digit, 6 word (letters, _ and anything past ASCII). //
+CLASS= []
+OPS= []
+DIGITS= "0123456789"
+WORDS= "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_"
 
-define: is_digit, ch;
-  if: ch == "";
-    return: false;
+define: build_tables;
+  for: c, 0 to 255;
+    k= 0;
+    if: c == 10;
+      k= 1;
+    elif: c == 32 or c == 9 or c == 13;
+      k= 2;
+    elif: c == 47;
+      k= 3;
+    elif: c == 34;
+      k= 4;
+    elif: c >= 48 and c <= 57;
+      k= 5;
+    elif: c == 95 or c >= 128 or c >= 65 and c <= 90 or c >= 97 and c <= 122;
+      k= 6;
+    end:
+    push: CLASS, k;
+    push: OPS, none;
   end:
-  c= code_of: ch;
-  return: c >= 48 and c <= 57
-end:
-
-define: is_alpha, ch;
-  if: ch == "";
-    return: false;
+  chars= bytes: "+-*/%&<>,;|[]{}.=";
+  for: c, chars;
+    OPS[c]= char_of: c;
   end:
-  c= code_of: ch;
-  if: c >= 65 and c <= 90;
-    return: true;
-  end:
-  if: c >= 97 and c <= 122;
-    return: true;
-  end:
-  if: c == 215 or c == 247;
-    return: false;
-  end:
-  return: c >= 192
-end:
-
-define: is_word_char, ch;
-  if: ch == "_";
-    return: true;
-  end:
-  a= is_alpha: ch;
-  if: a;
-    return: true;
-  end:
-  d= is_digit: ch;
-  return: d
+  return: none
 end:
 
 define: int_fits, s;
@@ -96,178 +82,164 @@ define: int_fits, s;
   return: false
 end:
 
-define: escaped, ch;
-  if: ch == "n";
-    return: "\n";
+// A string with its escapes resolved. Gives the text and where the closing quote is. //
+define: read_string, b, n, from, line;
+  j= find_byte: b, from, "\"\\\n";
+  if: j >= n or b[j] == 10;
+    file_error: line, "this text is missing its closing \"";
   end:
-  if: ch == "t";
-    return: "\t";
+  if: b[j] == 34;
+    s= text_of: b, from, j;
+    return: [s, j];
   end:
-  if: ch == "r";
-    return: "\r";
+  buf= bytes: |;
+  start= from;
+  while: true;
+    j= find_byte: b, start, "\"\\\n";
+    if: j >= n or b[j] == 10;
+      file_error: line, "this text is missing its closing \"";
+    end:
+    add_bytes:; buf, slice_bytes: b, start, j |;
+    if: b[j] == 34;
+      break;
+    end:
+    if: j + 1 >= n;
+      file_error: line, "this text is missing its closing \"";
+    end:
+    e= b[j + 1];
+    if: e == 110;
+      e= 10;
+    elif: e == 116;
+      e= 9;
+    elif: e == 114;
+      e= 13;
+    end:
+    add_bytes: buf, e;
+    start= j + 2;
   end:
-  return: ch
-end:
-
-define: span, from, to;
-  parts= [];
-  k= from;
-  while: k < to;
-    push: parts, CH[k + 1];
-    k= k + 1;
-  end:
-  s= join: parts, "";
-  return: s
+  s= text_of: buf;
+  return: [s, j]
 end:
 
 define: lex, src;
-  global CH= split: src, "";
-  size= len: CH;
-  global N= size - 2;
+  b= bytes: src;
+  n= len: b;
   i= 0;
   line= 1;
   depth= 0;
   out= [];
-  while: i < N;
-    ch= at: i;
-    after= at: i + 1;
-    digit= is_digit: ch;
-    alpha= is_alpha: ch;
-    if: ch == "\n";
+  while: i < n;
+    c= b[i];
+    k= CLASS[c];
+    if: k == 6;
+      j= skip_bytes: b, i, WORDS, true;
+      w= text_of: b, i, j;
+      x= 0;
+      y= 0;
+      if: j < n;
+        x= b[j];
+      end:
+      if: j + 1 < n;
+        y= b[j + 1];
+      end:
+      i= j;
+      if: x == 58;
+        i= j + 1;
+        if: w == "use";
+          start= i;
+          while: true;
+            j= find_byte: b, i, "\n;/";
+            if: j >= n;
+              break;
+            end:
+            if: b[j] != 47;
+              break;
+            end:
+            if: j + 1 < n and b[j + 1] == 47;
+              break;
+            end:
+            i= j + 1;
+          end:
+          name= text_of: b, start, j;
+          name= trim: name;
+          push: out, ["call", w, line + OFFSET];
+          push: out, ["str", name, line + OFFSET];
+          i= j;
+        elif: y == 59;
+          i= j + 2;
+          push: out, ["nest", w, line + OFFSET];
+        else;
+          push: out, ["call", w, line + OFFSET];
+        end:
+      elif: x == 61 and y != 61;
+        i= j + 1;
+        push: out, ["assign", w, line + OFFSET];
+      else;
+        push: out, ["word", w, line + OFFSET];
+      end:
+    elif: k == 2;
+      i= skip_bytes: b, i, " \t\r";
+    elif: k == 1;
       line= line + 1;
       i= i + 1;
       if: depth == 0;
         push: out, ["newline", "", line - 1 + OFFSET];
       end:
-    elif: ch == " " or ch == "\t" or ch == "\r";
-      i= i + 1;
-    elif: ch == "/" and after == "/";
-      i= i + 2;
-      while: i < N;
-        x= at: i;
-        if: x == "\n";
-          break;
-        end:
-        y= at: i + 1;
-        if: x == "/" and y == "/";
-          i= i + 2;
-          break;
-        end:
-        i= i + 1;
-      end:
-    elif: ch == "\"";
-      parts= [];
-      i= i + 1;
-      while: true;
-        x= at: i;
-        if: x == "\"";
-          break;
-        end:
-        if: x == "" or x == "\n";
-          file_error: line, "this text is missing its closing \"";
-        end:
-        if: x == "\\";
-          i= i + 1;
-          y= at: i;
-          e= escaped: y;
-          push: parts, e;
-        else;
-          push: parts, x;
-        end:
-        i= i + 1;
-      end:
-      i= i + 1;
-      s= join: parts, "";
-      push: out, ["str", s, line + OFFSET];
-    elif: digit;
-      start= i;
-      while: true;
-        x= at: i;
-        d= is_digit: x;
-        if: not d;
-          break;
-        end:
-        i= i + 1;
-      end:
-      x= at: i;
-      y= at: i + 1;
-      d= is_digit: y;
-      if: x == "." and d;
-        i= i + 1;
-        while: true;
-          x= at: i;
-          d= is_digit: x;
-          if: not d;
-            break;
-          end:
-          i= i + 1;
-        end:
-        s= span: start, i;
+    elif: k == 5;
+      j= skip_bytes: b, i, DIGITS;
+      if: j + 1 < n and b[j] == 46 and CLASS[b[j + 1]] == 5;
+        j= skip_bytes: b, j + 1, DIGITS;
+        s= text_of: b, i, j;
         push: out, ["dec", s, line + OFFSET];
       else;
-        s= span: start, i;
-        ok_size= int_fits: s;
-        if: not ok_size;
+        s= text_of: b, i, j;
+        fits= int_fits: s;
+        if: not fits;
           file_error:; line, s & " is too big for an int" |;
         end:
         v= number: s;
         push: out, ["int", v, line + OFFSET];
       end:
-    elif: alpha or ch == "_";
-      start= i;
+      i= j;
+    elif: k == 3 and i + 1 < n and b[i + 1] == 47;
+      // A comment ends at the next double slash or at the end of the line. //
+      j= i + 2;
       while: true;
-        x= at: i;
-        d= is_word_char: x;
-        if: not d;
+        j= find_byte: b, j, "\n/";
+        if: j >= n;
+          i= n;
           break;
         end:
-        i= i + 1;
-      end:
-      w= span: start, i;
-      x= at: i;
-      y= at: i + 1;
-      if: x == ":";
-        i= i + 1;
-        if: w == "use";
-          start= i;
-          while: true;
-            x= at: i;
-            y= at: i + 1;
-            if: x == "\n" or x == ";" or x == "";
-              break;
-            end:
-            if: x == "/" and y == "/";
-              break;
-            end:
-            i= i + 1;
-          end:
-          name= span: start, i;
-          name= trim: name;
-          push: out, ["call", w, line + OFFSET];
-          push: out, ["str", name, line + OFFSET];
-        elif: y == ";";
-          i= i + 1;
-          push: out, ["nest", w, line + OFFSET];
-        else;
-          push: out, ["call", w, line + OFFSET];
+        if: b[j] == 10;
+          i= j;
+          break;
         end:
-      elif: x == "=" and y != "=";
-        i= i + 1;
-        push: out, ["assign", w, line + OFFSET];
-      else;
-        push: out, ["word", w, line + OFFSET];
+        if: j + 1 < n and b[j + 1] == 47;
+          i= j + 2;
+          break;
+        end:
+        j= j + 1;
       end:
+    elif: k == 4;
+      r= read_string: b, n, i + 1, line;
+      push: out, ["str", r[0], line + OFFSET];
+      i= r[1] + 1;
     else;
-      two= ch & after;
-      o= "";
-      if: two == "==" or two == "!=" or two == "<=" or two == ">=";
-        o= two;
-      else;
-        known= contains: "+-*/%&<>,;|[]{}.=", ch;
-        if: not known;
-          file_error:; line, "unexpected character '" & ch & "'" |;
-        end:
-        o= ch;
+      o= OPS[c];
+      next= 0;
+      if: i + 1 < n;
+        next= b[i + 1];
+      end:
+      two= false;
+      if: next == 61;
+        two= c == 61 or c == 33 or c == 60 or c == 62;
+      end:
+      if: two;
+        o= char_of: c;
+        o= o & "=";
+      elif: o == none;
+        ch= char_of: c;
+        file_error:; line, "unexpected character '" & ch & "'" |;
       end:
       size= len: o;
       i= i + size;
@@ -286,3 +258,5 @@ define: lex, src;
   push: out, ["eof", "", line + OFFSET];
   return: out
 end:
+
+build_tables: |

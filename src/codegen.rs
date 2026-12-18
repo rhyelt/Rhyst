@@ -28,7 +28,7 @@ const BUILTINS: &[(&str, &str, u32, usize, usize)] = &[
     ("slice", "text", 149, 3, 3), ("code_of", "text", 150, 1, 1), ("char_of", "text", 151, 1, 1),
     ("bytes", "bytes", 310, 0, 1), ("add_bytes", "bytes", 311, 2, 2), ("add_int", "bytes", 312, 3, 3),
     ("get_int", "bytes", 313, 3, 3), ("set_int", "bytes", 314, 4, 4), ("slice_bytes", "bytes", 315, 3, 3),
-    ("text_of", "bytes", 316, 1, 1), ("read_bytes", "bytes|storage", 317, 1, 1), ("write_bytes", "bytes|storage", 318, 2, 2),
+    ("text_of", "bytes", 316, 1, 3), ("add_hex", "bytes", 319, 2, 2), ("skip_bytes", "bytes", 326, 3, 4), ("find_byte", "bytes", 327, 3, 4), ("cut_bytes", "bytes", 328, 2, 2), ("read_bytes", "bytes|storage", 317, 1, 1), ("write_bytes", "bytes|storage", 318, 2, 2),
     ("bit_and", "bits", 320, 2, 2), ("bit_or", "bits", 321, 2, 2), ("bit_xor", "bits", 322, 2, 2),
     ("bit_not", "bits", 323, 1, 1), ("shift_left", "bits", 324, 2, 2), ("shift_right", "bits", 325, 2, 2),
     ("sort", "list", 160, 1, 1), ("reverse", "list", 161, 1, 1), ("range", "list", 162, 2, 2),
@@ -256,6 +256,8 @@ pub fn compile(p: &Program, libs: HashSet<String>, loc: &dyn Fn(usize) -> String
         g.code[at..at + 8].copy_from_slice(&(BASE + (start + off) as u64).to_le_bytes());
     }
     g.code.extend_from_slice(&g.data);
+    // Text is read a word at a time, so the last one may be read past its end.
+    g.code.extend_from_slice(&[0; 16]);
     Ok((g.code, g.globals.len()))
 }
 
@@ -590,8 +592,18 @@ impl<'a> Gen<'a> {
                 self.expr(e)?;
                 if matches!(e, E::Call(..)) {
                     // A failure nobody looks at must not pass silently.
+                    // Ints, none and bools can't be failures, so only other values need the call.
+                    self.b(&[0xa8, 0x01]); // test al, 1
+                    let int = self.jcc(0x85);
+                    self.b(&[0x48, 0x3d, 0, 0x10, 0, 0]); // cmp rax, 4096
+                    let small = self.jcc(0x82);
+                    self.b(&[0x48, 0x83, 0x38, 6]); // cmp qword [rax], FAIL
+                    let other = self.jcc(0x85);
                     self.push();
                     self.rt(29, 1);
+                    self.land(int);
+                    self.land(small);
+                    self.land(other);
                 }
             }
             K::Assign { name, global, value, stc, cst } => {
@@ -887,8 +899,28 @@ impl<'a> Gen<'a> {
                 self.expr(o)?;
                 self.push();
                 self.expr(i)?;
-                self.push();
+                // A list and an in-range int index are read without calling the runtime.
+                self.b(&[0x48, 0x89, 0xc1, 0x5a]); // mov rcx, rax ; pop rdx
+                let mut slow = vec![];
+                self.b(&[0xf6, 0xc1, 0x01]); // test cl, 1
+                slow.push(self.jcc(0x84));
+                self.b(&[0x48, 0x81, 0xfa, 0, 0x10, 0, 0]); // cmp rdx, 4096
+                slow.push(self.jcc(0x82));
+                self.b(&[0xf6, 0xc2, 0x01]); // test dl, 1
+                slow.push(self.jcc(0x85));
+                self.b(&[0x48, 0x83, 0x3a, 0x03]); // cmp qword [rdx], LIST
+                slow.push(self.jcc(0x85));
+                self.b(&[0x48, 0x89, 0xce, 0x48, 0xd1, 0xfe]); // mov rsi, rcx ; sar rsi, 1
+                self.b(&[0x48, 0x3b, 0x72, 0x10]); // cmp rsi, [rdx + 16]
+                slow.push(self.jcc(0x83));
+                self.b(&[0x48, 0x8b, 0x42, 0x20, 0x48, 0x8b, 0x44, 0xf0, 0x10]); // mov rax, [rdx + 32] ; mov rax, [rax + rsi * 8 + 16]
+                let done = self.jmp();
+                for at in slow {
+                    self.land(at);
+                }
+                self.b(&[0x52, 0x51]); // push rdx ; push rcx
                 self.rt(17, 2);
+                self.land(done);
             }
             E::Field(o, f) => {
                 self.expr(o)?;
@@ -978,6 +1010,36 @@ impl<'a> Gen<'a> {
             "+" => 0, "-" => 1, "*" => 2, "/" => 3, "%" => 4, "&" => 5,
             "==" => 6, "!=" => 7, "<" => 8, "<=" => 9, ">" => 10, ">=" => 11, _ => 14,
         };
+        // Comparing with a short text needs no call: the text is one word, padded with zeros.
+        if let (6 | 7, E::Str(s)) = (code, r) {
+            if s.len() <= 8 && !matches!(l, E::Bin("+" | "-" | "*" | "/" | "%" | "&", ..) | E::Neg(_)) {
+                self.expr(l)?;
+                let mut no = vec![];
+                self.b(&[0x48, 0x3d, 0, 0x10, 0, 0]); // cmp rax, 4096
+                no.push(self.jcc(0x82));
+                self.b(&[0xa8, 0x01]); // test al, 1
+                no.push(self.jcc(0x85));
+                self.b(&[0x48, 0x83, 0x38, 1]); // cmp qword [rax], STR
+                no.push(self.jcc(0x85));
+                self.b(&[0x48, 0x83, 0x78, 0x10, s.len() as u8]); // cmp qword [rax + 16], length
+                no.push(self.jcc(0x85));
+                let mut word = [0u8; 8];
+                word[..s.len()].copy_from_slice(s.as_bytes());
+                self.b(&[0x48, 0xba]); // mov rdx, the text's first word
+                self.b(&word);
+                self.b(&[0x48, 0x39, 0x50, 0x18]); // cmp [rax + 24], rdx
+                no.push(self.jcc(0x85));
+                let (same, other) = if code == 6 { (TRUE, FALSE) } else { (FALSE, TRUE) };
+                self.b(&[0xb8, same as u8, 0, 0, 0]);
+                let done = self.jmp();
+                for at in no {
+                    self.land(at);
+                }
+                self.b(&[0xb8, other as u8, 0, 0, 0]);
+                self.land(done);
+                return Ok(());
+            }
+        }
         let mut dead = vec![];
         self.expr(l)?;
         self.keep_temporary(l, &mut dead);
@@ -1126,6 +1188,29 @@ impl<'a> Gen<'a> {
             return Ok(());
         }
         let op = self.builtin(name, n, line)?;
+        // The length of a list or of bytes is read without calling the runtime.
+        if op == 101 && !matches!(&args[0], E::Bin("+" | "-" | "*" | "/" | "%" | "&", ..) | E::Neg(_)) {
+            self.expr(&args[0])?;
+            let mut slow = vec![];
+            self.b(&[0x48, 0x3d, 0, 0x10, 0, 0]); // cmp rax, 4096
+            slow.push(self.jcc(0x82));
+            self.b(&[0xa8, 0x01]); // test al, 1
+            slow.push(self.jcc(0x85));
+            self.b(&[0x48, 0x8b, 0x08, 0x48, 0x83, 0xf9, 0x03]); // mov rcx, [rax] ; cmp rcx, LIST
+            let list = self.jcc(0x84);
+            self.b(&[0x48, 0x83, 0xf9, 0x09]); // cmp rcx, BYTES
+            slow.push(self.jcc(0x85));
+            self.land(list);
+            self.b(&[0x48, 0x8b, 0x40, 0x10, 0x48, 0x8d, 0x44, 0x00, 0x01]); // mov rax, [rax + 16] ; lea rax, [rax + rax + 1]
+            let done = self.jmp();
+            for at in slow {
+                self.land(at);
+            }
+            self.push();
+            self.rt(101, 1);
+            self.land(done);
+            return Ok(());
+        }
         // print:, put: and len: only look at their arguments.
         let mut dead = vec![];
         for x in args {

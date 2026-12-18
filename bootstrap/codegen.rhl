@@ -9,7 +9,7 @@ use: native.rhl
 use: ir.rhl
 
 LIBRARIES= ["standard", "console", "math", "text", "list", "file", "storage", "time", "random", "system", "http", "json", "bytes", "bits", "gui"]
-BUILTIN_TABLE= "len standard 101 1 1;push standard 102 2 2;text standard 103 1 1;number standard 104 1 1;type standard 105 1 1;channel standard 106 0 0;send standard 107 2 2;receive standard 108 1 1;read standard 180 1 1;write standard 181 2 2;abs math 120 1 1;min math 121 2 2;max math 122 2 2;floor math 123 1 1;ceil math 124 1 1;round math 125 1 1;sqrt math 126 1 1;pow math 127 2 2;upper text 140 1 1;lower text 141 1 1;trim text 142 1 1;split text 143 2 2;join text 144 2 2;replace text 145 3 3;contains text 146 2 2;starts text 147 2 2;ends text 148 2 2;slice text 149 3 3;code_of text 150 1 1;char_of text 151 1 1;bytes bytes 310 0 1;add_bytes bytes 311 2 2;add_int bytes 312 3 3;get_int bytes 313 3 3;set_int bytes 314 4 4;slice_bytes bytes 315 3 3;text_of bytes 316 1 1;read_bytes bytes|storage 317 1 1;write_bytes bytes|storage 318 2 2;bit_and bits 320 2 2;bit_or bits 321 2 2;bit_xor bits 322 2 2;bit_not bits 323 1 1;shift_left bits 324 2 2;shift_right bits 325 2 2;sort list 160 1 1;reverse list 161 1 1;range list 162 2 2;pop list 163 1 1;keys list 164 1 1;values list 165 1 1;has list 146 2 2;append file|storage 182 2 2;exists file|storage 183 1 1;remove file 184 1 1;lines file|storage 185 1 1;create_file storage 186 1 1;create_folder storage 187 1 1;delete_file storage 184 1 1;delete_folder storage 188 1 2;list_folder storage 189 1 1;make_executable storage 190 1 1;now time 200 0 0;clock time 201 0 0;sleep time 202 1 1;random random 220 2 2;pick random 221 1 1;args system 240 0 0;env system 241 1 1;exit system 243 1 1;run_command system 244 1 255;self_path system 245 0 0;run_program system 246 1 255;get http 300 1 1;post http 301 2 3;print console 100 0 255;input console 242 0 1;put console 280 0 255;error console 281 0 255;color console 282 2 2;background console 283 2 2;rgb console 284 4 4;background_rgb console 285 4 4;style console 286 2 2;clear console 287 0 0;cursor console 288 2 2;hide_cursor console 289 0 0;show_cursor console 290 0 0;title console 291 1 1;beep console 292 0 0;width console 293 0 0;height console 294 0 0;terminal console 295 0 0;secret console 296 0 1;confirm console 297 1 1;rule console 298 0 1;window gui 400 1 3;window_open gui 401 0 1;frame gui 402 0 0;fill gui 403 1 1;rect gui 404 5 5;circle gui 405 4 4;line gui 406 5 6;triangle gui 407 7 7;pixel gui 408 3 3;label gui 409 1 5;theme gui 429 0 1;button gui 410 1 5;checkbox gui 411 2 4;slider gui 412 3 6;textbox gui 413 1 4;progress gui 430 1 4;switch gui 431 2 4;radio gui 432 3 5;dropdown gui 433 2 5;tabs gui 434 2 5;textarea gui 435 2 5;link gui 436 1 3;paragraph gui 437 1 4;tooltip gui 438 1 1;gradient gui 439 6 7;row gui 440 0 3;column gui 441 0 3;end_layout gui 442 0 0;spacer gui 443 1 1;scroll_area gui 444 4 4;end_scroll gui 445 0 0;animate gui 446 3 3;every gui 447 1 1;delta gui 448 0 0;elapsed gui 449 0 0;alert gui 450 1 1;ask gui 451 1 1;resizable gui 452 0 1;use_window gui 453 1 1;menu gui 454 2 2;pick_file gui 455 0 1;save_file gui 456 0 1;pick_folder gui 457 0 1;copy_text gui 458 1 1;paste_text gui 459 0 0;image gui 414 3 5;mouse_x gui 415 0 0;mouse_y gui 416 0 0;mouse_down gui 417 0 1;clicked gui 418 0 1;key_down gui 419 1 1;key_pressed gui 420 1 1;typed gui 421 0 0;scroll gui 422 0 0;window_width gui 423 0 0;window_height gui 424 0 0;window_title gui 425 1 1;close_window gui 426 0 1;screenshot gui 427 1 1;text_width gui 428 1 2;to_json json 260 1 1;parse_json json 261 1 1"
+BUILTIN_TABLE= "len standard 101 1 1;push standard 102 2 2;text standard 103 1 1;number standard 104 1 1;type standard 105 1 1;channel standard 106 0 0;send standard 107 2 2;receive standard 108 1 1;read standard 180 1 1;write standard 181 2 2;abs math 120 1 1;min math 121 2 2;max math 122 2 2;floor math 123 1 1;ceil math 124 1 1;round math 125 1 1;sqrt math 126 1 1;pow math 127 2 2;upper text 140 1 1;lower text 141 1 1;trim text 142 1 1;split text 143 2 2;join text 144 2 2;replace text 145 3 3;contains text 146 2 2;starts text 147 2 2;ends text 148 2 2;slice text 149 3 3;code_of text 150 1 1;char_of text 151 1 1;bytes bytes 310 0 1;add_bytes bytes 311 2 2;add_int bytes 312 3 3;get_int bytes 313 3 3;set_int bytes 314 4 4;slice_bytes bytes 315 3 3;text_of bytes 316 1 3;add_hex bytes 319 2 2;skip_bytes bytes 326 3 4;find_byte bytes 327 3 4;cut_bytes bytes 328 2 2;read_bytes bytes|storage 317 1 1;write_bytes bytes|storage 318 2 2;bit_and bits 320 2 2;bit_or bits 321 2 2;bit_xor bits 322 2 2;bit_not bits 323 1 1;shift_left bits 324 2 2;shift_right bits 325 2 2;sort list 160 1 1;reverse list 161 1 1;range list 162 2 2;pop list 163 1 1;keys list 164 1 1;values list 165 1 1;has list 146 2 2;append file|storage 182 2 2;exists file|storage 183 1 1;remove file 184 1 1;lines file|storage 185 1 1;create_file storage 186 1 1;create_folder storage 187 1 1;delete_file storage 184 1 1;delete_folder storage 188 1 2;list_folder storage 189 1 1;make_executable storage 190 1 1;now time 200 0 0;clock time 201 0 0;sleep time 202 1 1;random random 220 2 2;pick random 221 1 1;args system 240 0 0;env system 241 1 1;exit system 243 1 1;run_command system 244 1 255;self_path system 245 0 0;run_program system 246 1 255;get http 300 1 1;post http 301 2 3;print console 100 0 255;input console 242 0 1;put console 280 0 255;error console 281 0 255;color console 282 2 2;background console 283 2 2;rgb console 284 4 4;background_rgb console 285 4 4;style console 286 2 2;clear console 287 0 0;cursor console 288 2 2;hide_cursor console 289 0 0;show_cursor console 290 0 0;title console 291 1 1;beep console 292 0 0;width console 293 0 0;height console 294 0 0;terminal console 295 0 0;secret console 296 0 1;confirm console 297 1 1;rule console 298 0 1;window gui 400 1 3;window_open gui 401 0 1;frame gui 402 0 0;fill gui 403 1 1;rect gui 404 5 5;circle gui 405 4 4;line gui 406 5 6;triangle gui 407 7 7;pixel gui 408 3 3;label gui 409 1 5;theme gui 429 0 1;button gui 410 1 5;checkbox gui 411 2 4;slider gui 412 3 6;textbox gui 413 1 4;progress gui 430 1 4;switch gui 431 2 4;radio gui 432 3 5;dropdown gui 433 2 5;tabs gui 434 2 5;textarea gui 435 2 5;link gui 436 1 3;paragraph gui 437 1 4;tooltip gui 438 1 1;gradient gui 439 6 7;row gui 440 0 3;column gui 441 0 3;end_layout gui 442 0 0;spacer gui 443 1 1;scroll_area gui 444 4 4;end_scroll gui 445 0 0;animate gui 446 3 3;every gui 447 1 1;delta gui 448 0 0;elapsed gui 449 0 0;alert gui 450 1 1;ask gui 451 1 1;resizable gui 452 0 1;use_window gui 453 1 1;menu gui 454 2 2;pick_file gui 455 0 1;save_file gui 456 0 1;pick_folder gui 457 0 1;copy_text gui 458 1 1;paste_text gui 459 0 0;image gui 414 3 5;mouse_x gui 415 0 0;mouse_y gui 416 0 0;mouse_down gui 417 0 1;clicked gui 418 0 1;key_down gui 419 1 1;key_pressed gui 420 1 1;typed gui 421 0 0;scroll gui 422 0 0;window_width gui 423 0 0;window_height gui 424 0 0;window_title gui 425 1 1;close_window gui 426 0 1;screenshot gui 427 1 1;text_width gui 428 1 2;to_json json 260 1 1;parse_json json 261 1 1"
 BUILTIN_NAMES= []
 BUILTINS= {}
 LINES= []
@@ -36,6 +36,7 @@ FUNCS= {}
 STRUCTS= {}
 ENUM_LIST= []
 MAIN= []
+MARKS= []
 FLAGGED= {}
 OPTIMIZE= true
 
@@ -379,13 +380,13 @@ define: here;
 end:
 
 define: imm, v;
-  h: "48b8";
+  add_hex: CODE, "48b8";
   add_int: CODE, v, 8;
   return: none
 end:
 
 define: imm_int, n;
-  h: "48b8";
+  add_hex: CODE, "48b8";
   lo= bit_and: n, 2147483647;
   add_int: CODE, lo * 2 + 1, 4;
   hi= shift_right: n, 31;
@@ -394,8 +395,8 @@ define: imm_int, n;
 end:
 
 define: lit_address, off;
-  h: "48b8";
-  at= here: |;
+  add_hex: CODE, "48b8";
+  at= len: CODE;
   push: DFIX, [at, off];
   add_int: CODE, 0, 8;
   return: none
@@ -412,7 +413,8 @@ define: data_align;
   return: none
 end:
 
-define: string_lit, s;
+// Gives where text sits in the data, adding it the first time. //
+define: string_off, s;
   key= "s" & s;
   off= LITS[key];
   if: off == none;
@@ -426,6 +428,11 @@ define: string_lit, s;
     add_bytes: DATA, raw;
     LITS[key]= off;
   end:
+  return: off
+end:
+
+define: string_lit, s;
+  off= string_off: s;
   lit_address: off;
   return: none
 end:
@@ -487,45 +494,45 @@ define: decimal_lit, d;
 end:
 
 define: push_rax;
-  h: "50";
+  add_hex: CODE, "50";
   return: none
 end:
 
 define: drop_stack, n;
   if: n > 0;
-    h: "4881c4";
-    d32: 8 * n;
+    add_hex: CODE, "4881c4";
+    add_int: CODE, 8 * n, 4;
   end:
   return: none
 end:
 
 // Calls runtime operation op on the top n stack values and pops them. //
 define: rt, op, n;
-  h: "4c89ffbe";
-  d32: op;
-  h: "4889e2b9";
-  d32: n;
-  h: "4889e34883e4f041ff174889dc";
+  add_hex: CODE, "4c89ffbe";
+  add_int: CODE, op, 4;
+  add_hex: CODE, "4889e2b9";
+  add_int: CODE, n, 4;
+  add_hex: CODE, "4889e34883e4f041ff174889dc";
   drop_stack: n;
   return: none
 end:
 
 define: jmp;
-  h: "e9";
-  d32: 0;
-  at= here: |;
+  add_hex: CODE, "e9";
+  add_int: CODE, 0, 4;
+  at= len: CODE;
   return: at - 4
 end:
 
 define: jcc, cc;
-  h:; "0f" & cc |;
-  d32: 0;
-  at= here: |;
+  add_hex:; CODE, "0f" & cc |;
+  add_int: CODE, 0, 4;
+  at= len: CODE;
   return: at - 4
 end:
 
 define: land, at;
-  to= here: |;
+  to= len: CODE;
   set_int: CODE, at, to - at - 4, 4;
   return: none
 end:
@@ -537,11 +544,11 @@ define: back, to;
 end:
 
 define: if_false;
-  h: "4883f804";
+  add_hex: CODE, "4883f804";
   a= jcc: "84";
-  h: "4883f802";
+  add_hex: CODE, "4883f802";
   b= jcc: "84";
-  h: "4883f801";
+  add_hex: CODE, "4883f801";
   c= jcc: "84";
   return: [a, b, c]
 end:
@@ -549,22 +556,22 @@ end:
 // A slot is [true, index] for a local and [false, index] for a global. //
 define: load, s;
   if: s[0];
-    h: "488b85";
-    d32: 0 - 24 - 8 * s[1];
+    add_hex: CODE, "488b85";
+    add_int: CODE, 0 - 24 - 8 * s[1], 4;
   else;
-    h: "498b4708488b80";
-    d32: 8 * s[1];
+    add_hex: CODE, "498b4708488b80";
+    add_int: CODE, 8 * s[1], 4;
   end:
   return: none
 end:
 
 define: store, s;
   if: s[0];
-    h: "488985";
-    d32: 0 - 24 - 8 * s[1];
+    add_hex: CODE, "488985";
+    add_int: CODE, 0 - 24 - 8 * s[1], 4;
   else;
-    h: "498b4f08488981";
-    d32: 8 * s[1];
+    add_hex: CODE, "498b4f08488981";
+    add_int: CODE, 8 * s[1], 4;
   end:
   return: none
 end:
@@ -600,12 +607,12 @@ define: not_cst, name, line;
 end:
 
 define: prologue;
-  h: "554889e5534154";
+  add_hex: CODE, "554889e5534154";
   return: none
 end:
 
 define: epilogue;
-  h: "488d65f0415c5b5dc3";
+  add_hex: CODE, "488d65f0415c5b5dc3";
   return: none
 end:
 
@@ -631,24 +638,24 @@ define: function, params, body, in_func;
   end:
   global NLOCALS= count;
   prologue: |;
-  h: "4881ec";
-  frame_at= here: |;
-  d32: 0;
-  h: "4889e7b9";
-  count_at= here: |;
-  d32: 0;
+  add_hex: CODE, "4881ec";
+  frame_at= len: CODE;
+  add_int: CODE, 0, 4;
+  add_hex: CODE, "4889e7b9";
+  count_at= len: CODE;
+  add_int: CODE, 0, 4;
   imm: 2;
-  h: "f348ab";
-  h: "493b6718";
+  add_hex: CODE, "f348ab";
+  add_hex: CODE, "493b6718";
   fine= jcc: "87";
   rt: 28, 0;
   land: fine;
   n= len: params;
   i= 0;
   while: i < n;
-    h: "488b82";
+    add_hex: CODE, "488b82";
     last= n - 1 - i;
-    d32: 8 * last;
+    add_int: CODE, 8 * last, 4;
     s= [true, LOCALS[params[i]]];
     store: s;
     i= i + 1;
@@ -672,9 +679,19 @@ define: block, body;
 end:
 
 define: mark, line;
-  t= location: line;
-  string_lit: t;
-  h: "49894710";
+  off= none;
+  if: line >= 1 and line <= len: MARKS |;
+    off= MARKS[line - 1];
+  end:
+  if: off == none;
+    t= location: line;
+    off= string_off: t;
+    if: line >= 1 and line <= len: MARKS |;
+      MARKS[line - 1]= off;
+    end:
+  end:
+  lit_address: off;
+  add_hex: CODE, "49894710";
   return: none
 end:
 
@@ -695,8 +712,18 @@ define: statement_inner, s;
     e= s[2];
     expression: e;
     if: e[0] == "call";
+      // Ints, none and bools can't be failures, so only other values need the call. //
+      add_hex: CODE, "a801";
+      is_int= jcc: "85";
+      add_hex: CODE, "483d00100000";
+      is_small= jcc: "82";
+      add_hex: CODE, "48833806";
+      is_other= jcc: "85";
       push_rax: |;
       rt: 29, 1;
+      land: is_int;
+      land: is_small;
+      land: is_other;
     end:
   elif: k == "assign";
     name= s[2];
@@ -778,7 +805,7 @@ define: statement_inner, s;
       land: at;
     end:
   elif: k == "while";
-    top= here: |;
+    top= len: CODE;
     mark: line;
     expression: s[2];
     no= if_false: |;
@@ -817,20 +844,20 @@ define: statement_inner, s;
       imm: 1;
     end:
     store: z;
-    top= here: |;
+    top= len: CODE;
     leave= 0;
     load: z;
     if: ranged;
-      h: "4889c1";
+      add_hex: CODE, "4889c1";
       load: a;
-      h: "4839c8";
+      add_hex: CODE, "4839c8";
       leave= jcc: "8f";
     else;
-      h: "4889c148d1f9";
+      add_hex: CODE, "4889c148d1f9";
       load: a;
-      h: "483b4810";
+      add_hex: CODE, "483b4810";
       leave= jcc: "83";
-      h: "488b4020488b44c810";
+      add_hex: CODE, "488b4020488b44c810";
     end:
     store: var_slot;
     push: LOOPS, [[], []];
@@ -844,7 +871,7 @@ define: statement_inner, s;
       step= a;
     end:
     load: step;
-    h: "4883c002";
+    add_hex: CODE, "4883c002";
     store: step;
     back: top;
     land: leave;
@@ -933,14 +960,14 @@ define: matching, line, subject, arms;
     if: p == "ok" or p == "fail";
       push_rax: |;
       rt: 23, 1;
-      h: "4883f806";
+      add_hex: CODE, "4883f806";
       if: p == "ok";
         skip= jcc: "84";
       else;
         skip= jcc: "85";
       end:
     elif: p == "some" or p == "none";
-      h: "4883f802";
+      add_hex: CODE, "4883f802";
       if: p == "some";
         skip= jcc: "84";
       else;
@@ -951,7 +978,7 @@ define: matching, line, subject, arms;
       string_lit: p;
       push_rax: |;
       rt: 25, 2;
-      h: "4883f806";
+      add_hex: CODE, "4883f806";
       skip= jcc: "85";
     end:
     i= 0;
@@ -1053,8 +1080,33 @@ define: expression, e;
     expression: e[1];
     push_rax: |;
     expression: e[2];
-    push_rax: |;
+    // A list and an in-range int index are read without calling the runtime. //
+    add_hex: CODE, "4889c15a";
+    slow= [];
+    add_hex: CODE, "f6c101";
+    at= jcc: "84";
+    push: slow, at;
+    add_hex: CODE, "4881fa00100000";
+    at= jcc: "82";
+    push: slow, at;
+    add_hex: CODE, "f6c201";
+    at= jcc: "85";
+    push: slow, at;
+    add_hex: CODE, "48833a03";
+    at= jcc: "85";
+    push: slow, at;
+    add_hex: CODE, "4889ce48d1fe";
+    add_hex: CODE, "483b7210";
+    at= jcc: "83";
+    push: slow, at;
+    add_hex: CODE, "488b4220488b44f010";
+    done= jmp: |;
+    for: at, slow;
+      land: at;
+    end:
+    add_hex: CODE, "5251";
     rt: 17, 2;
+    land: done;
   elif: k == "field";
     expression: e[1];
     push_rax: |;
@@ -1164,7 +1216,7 @@ define: free_temporaries, dead;
       push_rax: |;
     end:
     rt: 60, n;
-    h: "58";
+    add_hex: CODE, "58";
   end:
   return: none
 end:
@@ -1183,50 +1235,115 @@ end:
 
 define: binary, op, l, r;
   code= operator_code: op;
+  // Comparing with a short text needs no call: the text is one word, padded with zeros. //
+  is_text= r[0] == "str";
+  if: is_text;
+    is_text= code == 6 or code == 7;
+  end:
+  if: is_text;
+    raw= bytes: r[1];
+    size= len: raw;
+    plain= true;
+    if: l[0] == "neg";
+      plain= false;
+    elif: l[0] == "bin";
+      o= l[1];
+      if: o == "+" or o == "-" or o == "*" or o == "/" or o == "%" or o == "&";
+        plain= false;
+      end:
+    end:
+    if: size <= 8 and plain;
+      short_text_compare: code, l, raw, size;
+      return: none;
+    end:
+  end:
   dead= [];
   expression: l;
   keep_temporary: l, dead;
   push_rax: |;
   expression: r;
   keep_temporary: r, dead;
-  h: "4889c158";
+  add_hex: CODE, "4889c158";
   compares= code >= 6 and code <= 11;
   slow= [];
   done= none;
   if: compares or code <= 2;
-    h: "4889c24821caf6c201";
+    add_hex: CODE, "4889c24821caf6c201";
     at= jcc: "84";
     push: slow, at;
     if: code == 0;
-      h: "4889c248ffca4801ca";
+      add_hex: CODE, "4889c248ffca4801ca";
       at= jcc: "80";
       push: slow, at;
-      h: "4889d0";
+      add_hex: CODE, "4889d0";
     elif: code == 1;
-      h: "4889c24829ca";
+      add_hex: CODE, "4889c24829ca";
       at= jcc: "80";
       push: slow, at;
-      h: "488d4201";
+      add_hex: CODE, "488d4201";
     elif: code == 2;
-      h: "4889c248d1fa488d71ff480fafd6";
+      add_hex: CODE, "4889c248d1fa488d71ff480fafd6";
       at= jcc: "80";
       push: slow, at;
-      h: "488d4201";
+      add_hex: CODE, "488d4201";
     else;
       cmov= ["44", "45", "4c", "4e", "4f", "4d"];
-      h:; "4839c8b804000000ba060000000f" & cmov[code - 6] & "c2" |;
+      add_hex:; CODE, "4839c8b804000000ba060000000f" & cmov[code - 6] & "c2" |;
     end:
     done= jmp: |;
   end:
   for: at, slow;
     land: at;
   end:
-  h: "5051";
+  add_hex: CODE, "5051";
   rt: code, 2;
   free_temporaries: dead;
   if: done != none;
     land: done;
   end:
+  return: none
+end:
+
+define: short_text_compare, code, l, raw, size;
+  expression: l;
+  no= [];
+  add_hex: CODE, "483d00100000";
+  at= jcc: "82";
+  push: no, at;
+  add_hex: CODE, "a801";
+  at= jcc: "85";
+  push: no, at;
+  add_hex: CODE, "48833801";
+  at= jcc: "85";
+  push: no, at;
+  add_hex: CODE, "48837810";
+  add_bytes: CODE, size;
+  at= jcc: "85";
+  push: no, at;
+  add_hex: CODE, "48ba";
+  add_bytes: CODE, raw;
+  pad= bytes: 8 - size;
+  add_bytes: CODE, pad;
+  add_hex: CODE, "48395018";
+  at= jcc: "85";
+  push: no, at;
+  same= 6;
+  other= 4;
+  if: code == 7;
+    same= 4;
+    other= 6;
+  end:
+  add_hex: CODE, "b8";
+  add_bytes: CODE, same;
+  add_hex: CODE, "000000";
+  done= jmp: |;
+  for: at, no;
+    land: at;
+  end:
+  add_hex: CODE, "b8";
+  add_bytes: CODE, other;
+  add_hex: CODE, "000000";
+  land: done;
   return: none
 end:
 
@@ -1241,7 +1358,7 @@ define: call, name, given, line;
     store: t;
     push_rax: |;
     rt: 23, 1;
-    h: "4883f806";
+    add_hex: CODE, "4883f806";
     fine= jcc: "85";
     load: t;
     if: IN_FUNC;
@@ -1295,8 +1412,8 @@ define: call, name, given, line;
       STUBS[target]= tn;
       key= "spawn/" & target & "/" & tn;
     end:
-    h: "48b8";
-    at= here: |;
+    add_hex: CODE, "48b8";
+    at= len: CODE;
     push: ADDR_FIX, [at, key];
     add_int: CODE, 0, 8;
     push_rax: |;
@@ -1317,10 +1434,10 @@ define: call, name, given, line;
       expression: x;
       push_rax: |;
     end:
-    h: "4889e2e8";
-    at= here: |;
+    add_hex: CODE, "4889e2e8";
+    at= len: CODE;
     push: CALLS, [at, name];
-    d32: 0;
+    add_int: CODE, 0, 4;
     drop_stack: n;
     return: none;
   end:
@@ -1354,6 +1471,43 @@ define: call, name, given, line;
     return: none;
   end:
   op= builtin: name, n, line;
+  // The length of a list or of bytes is read without calling the runtime. //
+  if: op == 101;
+    x= given[0];
+    k= x[0];
+    plain= k != "neg";
+    if: k == "bin";
+      o= x[1];
+      if: o == "+" or o == "-" or o == "*" or o == "/" or o == "%" or o == "&";
+        plain= false;
+      end:
+    end:
+    if: plain;
+      expression: x;
+      slow= [];
+      add_hex: CODE, "483d00100000";
+      at= jcc: "82";
+      push: slow, at;
+      add_hex: CODE, "a801";
+      at= jcc: "85";
+      push: slow, at;
+      add_hex: CODE, "488b084883f903";
+      is_list= jcc: "84";
+      add_hex: CODE, "4883f909";
+      at= jcc: "85";
+      push: slow, at;
+      land: is_list;
+      add_hex: CODE, "488b4010488d440001";
+      done= jmp: |;
+      for: at, slow;
+        land: at;
+      end:
+      push_rax: |;
+      rt: 101, 1;
+      land: done;
+      return: none;
+    end:
+  end:
   dead= [];
   for: x, given;
     expression: x;
@@ -1450,6 +1604,9 @@ end:
 // Compiles the program in FUNC_LIST, STRUCTS, ENUM_LIST and MAIN. Gives [code, number of globals]. //
 define: generate;
   load_builtins: |;
+  for: l, LINES;
+    push: MARKS, none;
+  end:
   names= [];
   globs= [];
   collect: MAIN, names, globs;
@@ -1484,7 +1641,7 @@ define: generate;
   addrs= {};
   function: [], MAIN, false;
   for: f, FUNC_LIST;
-    at= here: |;
+    at= len: CODE;
     addrs[f[0]]= at;
     unboxed= INTS[f[0]] == true;
     if: unboxed;
@@ -1492,10 +1649,10 @@ define: generate;
     end:
     function: f[1], f[2], true;
     if: unboxed;
-      at= here: |;
+      at= len: CODE;
       addrs["int/" & f[0]]= at;
       int_function: f;
-      at= here: |;
+      at= len: CODE;
       addrs["fast/" & f[0]]= at;
       int_base_case: f;
       fast_function: f;
@@ -1506,15 +1663,15 @@ define: generate;
   wrapped= sort: wrapped;
   for: name, wrapped;
     argc= STUBS[name];
-    at= here: |;
+    at= len: CODE;
     addrs["spawn/" & name & "/" & argc]= at;
     b= BUILTINS[name];
     prologue: |;
     i= 0;
     while: i < argc;
-      h: "ffb2";
+      add_hex: CODE, "ffb2";
       last= argc - 1 - i;
-      d32: 8 * last;
+      add_int: CODE, 8 * last, 4;
       i= i + 1;
     end:
     rt: b[1], argc;
@@ -1528,16 +1685,19 @@ define: generate;
     set_int: CODE, c[0], target * 2 + 1, 8;
   end:
   while: true;
-    at= here: |;
+    at= len: CODE;
     if: at % 16 == 0;
       break;
     end:
     add_bytes: CODE, 204;
   end:
-  start= here: |;
+  start= len: CODE;
   for: d, DFIX;
     set_int: CODE, d[0], 268435456 + start + d[1], 8;
   end:
   add_bytes: CODE, DATA;
+  // Text is read a word at a time, so the last one may be read past its end. //
+  tail= bytes: 16;
+  add_bytes: CODE, tail;
   return: [CODE, count]
 end:
