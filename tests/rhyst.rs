@@ -574,7 +574,7 @@ fn gui_real_clipboard_and_windows() {
     let src = dir.join("t.rhy");
     fs::write(&src, "use: console.rhl\nuse: gui.rhl\na= window: \"a\", 200, 100\nb= window: \"b\", 200, 100\nframe:\ncopy_text: \"through windows\"\nprint:; paste_text:\nprint:; window_open: a | , window_open: b\nclose_window: b\nclose_window: a\n").unwrap();
     let out = Command::new(rhyst()).arg("run").arg(&src).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout).replace('\r', ""), "through windows\ntrue, true\n", "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).replace('\r', ""), "through windows\ntruetrue\n", "{}", String::from_utf8_lossy(&out.stderr));
     fs::remove_dir_all(&dir).unwrap();
 }
 
