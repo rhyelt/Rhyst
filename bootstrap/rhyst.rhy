@@ -10,7 +10,7 @@ use: time
 use: ./codegen.rhy
 use: ./link.rhy
 
-VERSION= "0.6.0", cst
+VERSION= "0.5.0", cst
 ME= self_path: |
 WINDOWS= ends:; lower_case: ME | , ".exe" |
 HELP= "rhyst - the Rhyst compiler\n\n  rhyst run a.rhy [b.rhy ...] [args]          build and run; several files make one program\n  rhyst build a.rhy [b.rhy ...] [x.rho x.rha ...] [-o name] [-f elf64|exe64|rho|rha]  (-rho, -elf64 ... are short)\n  rhyst check a.rhy                          errors and proofs only\n  rhyst header out.rhh top.txt a.rhy ...     write the header of an archive\n  rhyst new myapp                            create a new project folder\n  rhyst test [dir]                           run every *_test.rhy\n  rhyst bench a.rhy                          time the program\n  rhyst setup [folder]                       install RhystLib (libraries and guides)\n  rhyst bundle out [compiler]                a copy of the compiler with RhystLib inside: one file is the whole install\n  rhyst libdir | version | help\n\nAI agents: read READ.md and SYNTAX.md in RhystLib (rhyst libdir)."
