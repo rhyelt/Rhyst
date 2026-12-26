@@ -20,6 +20,11 @@ fn under_wine() -> bool {
     rhyst().contains("wine")
 }
 
+/// True when the compiler under test makes programs for Windows: wine on Linux, or a real Windows machine.
+fn windows_compiler() -> bool {
+    under_wine() || cfg!(windows)
+}
+
 fn run(path: &str) -> (bool, String, String) {
     let o = Command::new(rhyst()).args(["run", path]).output().unwrap();
     (o.status.success(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
@@ -901,11 +906,11 @@ slp: 50
 got= peek: flag, 8
 p: got
 "#;
-    let src = if under_wine() { src.to_string() } else { format!("{src}{signals}") };
+    let src = if windows_compiler() { src.to_string() } else { format!("{src}{signals}") };
     fs::write(dir.join("t.rhy"), src).unwrap();
     let (ok, out, err) = run_in(&dir, Some(&repo_lib()), &["run", "t.rhy"]);
     assert!(ok, "{err}");
-    assert_eq!(out, if under_wine() { "true\n[1, 3, 7, 20, 50, 99]\n10000\n" } else { "true\n[1, 3, 7, 20, 50, 99]\n10000\n0\n12\n" });
+    assert_eq!(out, if windows_compiler() { "true\n[1, 3, 7, 20, 50, 99]\n10000\n" } else { "true\n[1, 3, 7, 20, 50, 99]\n10000\n0\n12\n" });
     fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -54,6 +54,18 @@ define: rdb, fd, n;
   a= addr: b;
   got= bytes: 8;
   g= addr: got;
+  // A socket is read with recv. On a file it fails with 10038 (not a socket) or 10093 (no sockets yet): then it is a file. //
+  got_n= win: "ws2_32", "recv", fd, a, n, 0;
+  signed= lo32: got_n;
+  if: signed < 2147483648;
+    cut_bytes: b, signed;
+    return: b;
+  end:
+  err= win: "ws2_32", "WSAGetLastError";
+  code= lo32: err;
+  if: code != 10038 and code != 10093;
+    return: none;
+  end:
   h= hnd: fd;
   r= win: "kernel32", "ReadFile", h, a, n, g, 0;
   ok= lo32: r;
@@ -79,6 +91,16 @@ define: wrb, fd, b;
   d= addr: done;
   off= 0;
   while: off < n;
+    // Sockets are written with send; on a file it says "not a socket" and WriteFile does it. //
+    sent= win: "ws2_32", "send", fd, a + off, n - off, 0;
+    sv= lo32: sent;
+    if: sv < 2147483648;
+      if: sv == 0;
+        return: -5;
+      end:
+      off= off + sv;
+      continue;
+    end:
     r= win: "kernel32", "WriteFile", h, a + off, n - off, d, 0;
     ok= lo32: r;
     if: ok == 0;
