@@ -590,7 +590,7 @@ fn bootstraps() {
     let (dir, _) = scratch("bootstrap");
     let exe = |name: &str| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let build = |compiler: &str, source: &str, out: &std::path::Path| {
-        let o = Command::new(compiler).args(["build", source, "-o"]).arg(out).output().unwrap();
+        let o = Command::new(compiler).env("RHYST_LIB", repo_lib()).args(["build", source, "-o"]).arg(out).output().unwrap();
         assert!(o.status.success(), "{compiler} build {source}: {}", String::from_utf8_lossy(&o.stderr));
         fs::read(out).unwrap()
     };
