@@ -4,7 +4,13 @@ use std::{fs, process::Command};
 fn rhyst() -> String {
     // Tests do not fill the build cache of whoever runs them. The cache test turns it back on.
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| std::env::set_var("RHYST_NOCACHE", "1"));
+    ONCE.call_once(|| {
+        std::env::set_var("RHYST_NOCACHE", "1");
+        // A compiler that was copied out of the repo has no library folder beside it.
+        if std::env::var_os("RHYST_LIB").is_none() {
+            std::env::set_var("RHYST_LIB", std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("RhystLib"));
+        }
+    });
     std::env::var("RHYST_BIN").unwrap_or_else(|_| format!("{}/build/rhyst{}", env!("CARGO_MANIFEST_DIR"), std::env::consts::EXE_SUFFIX))
 }
 

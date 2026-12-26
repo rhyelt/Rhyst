@@ -17,6 +17,14 @@ jobs:
         with:
           name: rhyst-windows
           path: build/rhyst.exe
+      # The runtimes and the librhy archives are built, not stored in git: the Windows job needs them.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rhystlib-built
+          path: |
+            RhystLib/runtime
+            RhystLib/librhy.rha
+            RhystLib/librhy-windows.rha
   windows:
     needs: linux
     runs-on: windows-latest
@@ -29,6 +37,10 @@ jobs:
         with:
           name: rhyst-windows
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: rhystlib-built
+          path: RhystLib
       - name: Test the cross-compiled rhyst.exe that gets released
         run: RHYST_BIN="$(cygpath -m "$PWD")/dist/rhyst.exe" cargo test --release
         shell: bash
