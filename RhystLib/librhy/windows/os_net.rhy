@@ -1,0 +1,143 @@
+// librhy for Windows: sockets (ws2_32). A socket is the descriptor number that Windows gives. //
+u: bytes, text, list, system
+u: librhy-windows
+STARTED= false
+
+// Windows needs WSAStartup before the first socket. //
+define: wsa;
+  if: STARTED;
+    return: 0;
+  end:
+  d= bytes: 512;
+  a= addr: d;
+  win: "ws2_32", "WSAStartup", 514, a;
+  global STARTED= true;
+  return: 0
+end:
+
+// A socket error, as a negative number. //
+define: serr;
+  e= win: "ws2_32", "WSAGetLastError";
+  r= lo32: e;
+  return: 0 - r
+end:
+
+// 0 if a ws2_32 result says success, else the error. //
+define: sres, r;
+  v= lo32: r;
+  if: v == 0;
+    return: 0;
+  end:
+  e= serr: |;
+  return: e
+end:
+
+// socket: kind 1 is a stream (TCP), 2 is datagrams (UDP). Gives the descriptor. //
+define: sok, kind;
+  wsa: |;
+  s= win: "ws2_32", "socket", 2, kind, 0;
+  if: s == -1;
+    e= serr: |;
+    return: e;
+  end:
+  return: s
+end:
+
+define: con, fd, ip, port;
+  wsa: |;
+  sa= sad: ip, port;
+  a= addr: sa;
+  r= win: "ws2_32", "connect", fd, a, 16;
+  e= sres: r;
+  return: e
+end:
+
+define: bnd, fd, ip, port;
+  wsa: |;
+  sa= sad: ip, port;
+  a= addr: sa;
+  r= win: "ws2_32", "bind", fd, a, 16;
+  e= sres: r;
+  return: e
+end:
+
+define: lis, fd, backlog;
+  r= win: "ws2_32", "listen", fd, backlog;
+  e= sres: r;
+  return: e
+end:
+
+define: acp, fd;
+  s= win: "ws2_32", "accept", fd, 0, 0;
+  if: s == -1;
+    e= serr: |;
+    return: e;
+  end:
+  return: s
+end:
+
+define: sht, fd, how;
+  r= win: "ws2_32", "shutdown", fd, how;
+  e= sres: r;
+  return: e
+end:
+
+// setsockopt with a number as the value. Linux's level 1 (SOL_SOCKET) and its option numbers are turned into Windows's. //
+define: sso, fd, level, opt, value;
+  b= bytes: 4;
+  set_int: b, 0, value, 4;
+  a= addr: b;
+  lv= level;
+  nm= opt;
+  if: level == 1;
+    lv= 65535;
+    if: opt == 2;
+      nm= 4;
+    elif: opt == 9;
+      nm= 8;
+    elif: opt == 7;
+      nm= 4097;
+    elif: opt == 8;
+      nm= 4098;
+    end:
+  end:
+  r= win: "ws2_32", "setsockopt", fd, lv, nm, a, 4;
+  e= sres: r;
+  return: e
+end:
+
+// Waits for at most some seconds for data when reading. //
+define: tmo, fd, secs;
+  ms= secs * 1000;
+  r= sso: fd, 65535, 4102, ms;
+  return: r
+end:
+
+// The address of a name: a number written as dots, or a name that Windows looks up. Gives the address or none. //
+define: dns, name;
+  direct= ip4: name;
+  if: direct != none;
+    return: direct;
+  end:
+  wsa: |;
+  c= cbf: name;
+  a= addr: c;
+  h= win: "ws2_32", "gethostbyname", a;
+  if: h == 0;
+    return: none;
+  end:
+  list= peek: h + 24, 8;
+  if: list == 0;
+    return: none;
+  end:
+  first= peek: list, 8;
+  if: first == 0;
+    return: none;
+  end:
+  b0= peek: first, 1;
+  b1= peek: first + 1, 1;
+  b2= peek: first + 2, 1;
+  b3= peek: first + 3, 1;
+  ip= b0 * 16777216 + b1 * 65536 + b2 * 256 + b3;
+  return: ip
+end:

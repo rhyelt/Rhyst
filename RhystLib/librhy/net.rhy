@@ -1,0 +1,68 @@
+// librhy: sockets and names. An address is a number: 127.0.0.1 is 2130706433. Only IPv4. //
+u: bytes, text, list
+u: librhy
+
+// An address from "a.b.c.d", or none. //
+define: ip4, t;
+  parts= split: t, ".";
+  n= len: parts;
+  if: n != 4;
+    return: none;
+  end:
+  ip= 0;
+  for: part, parts;
+    ok= part != "";
+    if: ok;
+      v= number: part;
+      kind= type: v;
+      ok= kind == "int" and v >= 0 and v <= 255;
+    end:
+    if: not ok;
+      return: none;
+    end:
+    ip= ip * 256 + v;
+  end:
+  return: ip
+end:
+
+// An address as "a.b.c.d". //
+define: ipt, ip;
+  a= dvd: ip, 16777216;
+  b= dvd: ip - a * 16777216, 65536;
+  c= dvd: ip - a * 16777216 - b * 65536, 256;
+  d= ip % 256;
+  return: a & "." & b & "." & c & "." & d
+end:
+
+// The struct sockaddr_in for an address and a port. //
+define: sad, ip, port;
+  b= bytes: 16;
+  set_int: b, 0, 2, 2;
+  hi= dvd: port, 256;
+  set_int: b, 2, hi, 1;
+  set_int: b, 3, port % 256, 1;
+  a= dvd: ip, 16777216;
+  set_int: b, 4, a, 1;
+  rest= ip - a * 16777216;
+  bb= dvd: rest, 65536;
+  rest= rest - bb * 65536;
+  cc= dvd: rest, 256;
+  set_int: b, 5, bb, 1;
+  set_int: b, 6, cc, 1;
+  set_int: b, 7, rest % 256, 1;
+  return: b
+end:
+
+define: snd, fd, b;
+  r= wrb: fd, b;
+  return: r
+end:
+
+define: rcv, fd, n;
+  b= rdb: fd, n;
+  return: b
+end:
+
+define: be16, b, i;
+  return: b[i] * 256 + b[i + 1]
+end:

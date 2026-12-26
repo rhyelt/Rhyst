@@ -1,0 +1,82 @@
+// librhy for Windows: helpers that call the Windows API (kernel32, ws2_32). win: gives the whole 64-bit result. //
+u: bytes, text, list
+u: librhy-windows
+
+// The low 32 bits of a result, as a number from 0 up. A 32-bit Windows result may have junk above them. //
+define: lo32, v;
+  r= v % 4294967296;
+  if: r < 0;
+    r= r + 4294967296;
+  end:
+  return: r
+end:
+
+// GetLastError, as a negative number. //
+define: werr;
+  e= win: "kernel32", "GetLastError";
+  r= lo32: e;
+  return: 0 - r
+end:
+
+// The handle of a descriptor: 0, 1 and 2 are the console. //
+define: hnd, fd;
+  if: fd < 3;
+    h= win: "kernel32", "GetStdHandle", -10 - fd;
+    return: h;
+  end:
+  return: fd
+end:
+
+// Text to UTF-16, with the zero at the end. //
+define: wcs, t;
+  b= bytes: 0;
+  n= len: t;
+  i= 0;
+  while: i < n;
+    ch= t[i];
+    c= code_of: ch;
+    if: c >= 65536;
+      c= c - 65536;
+      top= dvd: c, 1024;
+      hi= 55296 + top;
+      lo= 56320 + c % 1024;
+      wput: b, hi;
+      wput: b, lo;
+    else;
+      wput: b, c;
+    end:
+    i= i + 1;
+  end:
+  add_bytes: b, 0;
+  add_bytes: b, 0;
+  return: b
+end:
+
+define: wput, b, c;
+  low= c % 256;
+  high= dvd: c, 256;
+  add_bytes: b, low;
+  add_bytes: b, high;
+  return: none
+end:
+
+// The text of the UTF-16 at an address, up to its zero. //
+define: u16, p;
+  out= "";
+  i= 0;
+  while: true;
+    c= peek: p + i, 2;
+    i= i + 2;
+    if: c == 0;
+      break;
+    end:
+    if: c >= 55296 and c < 56320;
+      lo= peek: p + i, 2;
+      i= i + 2;
+      c= 65536 + c * 1024 - 56623104 + lo - 56320;
+    end:
+    ch= char_of: c;
+    out= out & ch;
+  end:
+  return: out
+end:

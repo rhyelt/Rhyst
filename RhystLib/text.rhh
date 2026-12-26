@@ -1,0 +1,40 @@
+// text: use: text
+// up (upper): s -> upper case
+// lo (lower): s -> lower case
+// tr (trim): s -> without blanks at both ends
+// sv (split): s, sep -> list of text
+// jn (join): list, sep -> text
+// rp (replace): s, old, new -> s with every old replaced
+// ci (contains): s, x -> true or false
+// sw (starts): s, x -> true or false
+// ew (ends): s, x -> true or false
+// sc (slice): s or list, from, to -> the part from index from up to but not including to
+// co (code_of): "A" -> 65
+// cf (char_of): 65 -> "A"
+// repeat: s, n -> s joined n times
+
+nat: upper, 140, 1, 1
+nat: lower, 141, 1, 1
+nat: trim, 142, 1, 1
+nat: split, 143, 2, 2
+nat: join, 144, 2, 2
+nat: replace, 145, 3, 3
+nat: contains, 146, 2, 2
+nat: starts, 147, 2, 2
+nat: ends, 148, 2, 2
+nat: slice, 149, 3, 3
+nat: code_of, 150, 1, 1
+nat: char_of, 151, 1, 1
+
+alias: up, upper
+alias: lo, lower
+alias: tr, trim
+alias: sv, split
+alias: jn, join
+alias: rp, replace
+alias: ci, contains
+alias: sw, starts
+alias: ew, ends
+alias: sc, slice
+alias: co, code_of
+alias: cf, char_of

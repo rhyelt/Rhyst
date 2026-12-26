@@ -1,0 +1,74 @@
+// librhy: locks for threads. Make threads with spawn:. Locks live in raw memory, so every thread sees the same one. //
+u: bytes
+u: librhy
+
+define: mxn;
+  m= cal: 1, 8;
+  return: m
+end:
+
+define: mxl, m;
+  while: true;
+    old= cas: m, 0, 1;
+    if: old == 0;
+      return: 0;
+    end:
+    fwt: m, 1;
+  end:
+  return: 0
+end:
+
+define: mxt, m;
+  old= cas: m, 0, 1;
+  if: old == 0;
+    return: 0;
+  end:
+  return: 1
+end:
+
+define: mxu, m;
+  poke: m, 8, 0;
+  fwk: m;
+  return: 0
+end:
+
+// Adds n to the number at an address in one step. Gives the new number. //
+define: aad, p, n;
+  while: true;
+    old= peek: p, 8;
+    new= old + n;
+    seen= cas: p, old, new;
+    if: seen == old;
+      return: new;
+    end:
+  end:
+  return: 0
+end:
+
+// A semaphore starting at n: smw waits and takes one, smp gives one. //
+define: smn, n;
+  s= cal: 1, 8;
+  poke: s, 8, n;
+  return: s
+end:
+
+define: smw, s;
+  while: true;
+    v= peek: s, 8;
+    if: v > 0;
+      seen= cas: s, v, v - 1;
+      if: seen == v;
+        return: 0;
+      end:
+    else;
+      fwt: s, 0;
+    end:
+  end:
+  return: 0
+end:
+
+define: smp, s;
+  aad: s, 1;
+  fwk: s;
+  return: 0
+end:

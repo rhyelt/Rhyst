@@ -1,18 +1,19 @@
 // The Rhyst compiler, written in Rhyst. //
-use: console.rhl
-use: text.rhl
-use: list.rhl
-use: bytes.rhl
-use: storage.rhl
-use: system.rhl
-use: random.rhl
-use: time.rhl
-use: codegen.rhl
+use: console
+use: text
+use: list
+use: bytes
+use: storage
+use: system
+use: random
+use: time
+use: ./codegen.rhy
+use: ./link.rhy
 
-VERSION= "0.4.0", cst
+VERSION= "0.6.0", cst
 ME= self_path: |
 WINDOWS= ends:; lower_case: ME | , ".exe" |
-HELP= "rhyst - the Rhyst compiler\n\n  rhyst build app.rhy [-o name]                compile to a native executable\n  rhyst run app.rhy [args...]                compile and run\n  rhyst check app.rhy                        report errors without building\n  rhyst new myapp                            create a new project folder\n  rhyst test [dir]                           run every *_test.rhy\n  rhyst bench app.rhy                        time the program\n  rhyst version | help"
+HELP= "rhyst - the Rhyst compiler\n\n  rhyst run a.rhy [b.rhy ...] [args]          build and run; several files make one program\n  rhyst build a.rhy [b.rhy ...] [x.rho x.rha ...] [-o name] [-f elf64|exe64|rho|rha]  (-rho, -elf64 ... are short)\n  rhyst check a.rhy                          errors and proofs only\n  rhyst header out.rhh top.txt a.rhy ...     write the header of an archive\n  rhyst new myapp                            create a new project folder\n  rhyst test [dir]                           run every *_test.rhy\n  rhyst bench a.rhy                          time the program\n  rhyst setup [folder]                       install RhystLib (libraries and guides)\n  rhyst bundle out [compiler]                a copy of the compiler with RhystLib inside: one file is the whole install\n  rhyst libdir | version | help\n\nAI agents: read READ.md and SYNTAX.md in RhystLib (rhyst libdir)."
 
 define: lower_case, s;
   t= replace: s, ".EXE", ".exe";
@@ -69,115 +70,956 @@ define: lines_of, src;
   return: out
 end:
 
-// Parses the file and everything it uses, and leaves the whole program in the code generator's globals. //
-define: load_program, path;
-  global ENTRY= path;
-  todo= [path];
-  seen= {};
-  mains= [];
-  while: true;
-    left= len: todo;
-    if: left == 0;
-      break;
+define: home;
+  h= env: "HOME";
+  if: h == none;
+    h= env: "USERPROFILE";
+  end:
+  if: h == none;
+    h= ".";
+  end:
+  h= clean: h;
+  return: h
+end:
+
+define: with_slash, d;
+  e= ends: d, "/";
+  if: not e;
+    return: d & "/";
+  end:
+  return: d
+end:
+
+// RhystLib: RHYST_LIB, else the folder named in the config file, else Documents/RhystLib, else the one beside the compiler. //
+define: config_path;
+  if: WINDOWS;
+    base= env: "APPDATA";
+    if: base == none;
+      base= home: |;
     end:
-    file= pop: todo;
-    if: seen[file] == none;
-      seen[file]= true;
-      src= read: file;
-      kind= type: src;
-      if: kind == "fail";
-        why= text: src;
-        why= replace: why, "fail: ", "";
-        quit:; "error: " & why |;
+    base= clean: base;
+    return: base & "/rhyst/lib";
+  end:
+  h= home: |;
+  return: h & "/.config/rhyst/lib"
+end:
+
+define: find_lib;
+  e= env: "RHYST_LIB";
+  if: e != none and e != "";
+    e= clean: e;
+    r= with_slash: e;
+    return: r;
+  end:
+  cfg= config_path: |;
+  there= exists: cfg;
+  if: there;
+    t= read: cfg;
+    kind= type: t;
+    if: kind == "text";
+      t= trim: t;
+      if: t != "";
+        t= clean: t;
+        r= with_slash: t;
+        return: r;
       end:
-      bom= char_of: 65279;
-      marked= starts: src, bom;
-      if: marked;
-        size= len: src;
-        src= slice: src, 1, size;
-      end:
-      file_lines= lines_of: src;
-      offset= len: LINES;
-      n= 0;
-      for: l, file_lines;
-        n= n + 1;
-        trimmed= trim: l;
-        push: LINES, [file, n, trimmed];
-      end:
-      push: LINES, [file, n + 1, ""];
-      global FILE= file;
-      global FLINES= file_lines;
-      global OFFSET= offset;
-      tokens= lex: src;
-      p= parse: tokens;
-      for: u, p[0];
-        is_lib= ends: u, ".rhl";
-        if: not is_lib;
-          quit:; "error: libraries end in .rhl, got '" & u & "'\n  --> " & file |;
-        end:
-        size= len: u;
-        lib= slice: u, 0, size - 4;
-        builtin_lib= has: LIBRARIES, lib;
-        if: builtin_lib;
-          USED[lib]= true;
-        else;
-          dir= folder_of: file;
-          own= dir & u;
-          there= exists: own;
-          if: not there;
-            near= closest: lib, LIBRARIES;
-            names= join: LIBRARIES, ", ";
-            hint= "The built-in ones are: " & names;
-            if: near != none;
-              hint= "Did you mean " & near & ".rhl?";
-            end:
-            quit:; "error: there is no built-in library called " & u & ", and no file " & own & "\n" & hint & "\n  --> " & file |;
-          end:
-          push: todo, own;
-        end:
-      end:
-      for: f, p[1];
-        push: FUNC_LIST, f;
-      end:
-      for: s, p[2];
-        if: STRUCTS[s[0]] == none;
-          STRUCTS[s[0]]= s;
-        end:
-      end:
-      for: e, p[3];
-        push: ENUM_LIST, e;
-      end:
-      push: mains, p[4];
     end:
   end:
-  // Libraries' top-level code runs before the program's own. //
-  i= len: mains;
-  while: i > 0;
-    i= i - 1;
-    for: s, mains[i];
-      push: MAIN, s;
+  // The libraries that a one-file install unpacked next to the user's data. //
+  unpacked= data_dir: |;
+  there= exists: unpacked & ".ok";
+  if: there;
+    return: unpacked;
+  end:
+  h= home: |;
+  d= h & "/Documents/RhystLib/";
+  there= exists: d;
+  if: there;
+    return: d;
+  end:
+  beside= folder_of: ME;
+  for: c, [beside & "RhystLib/", beside & "../RhystLib/"];
+    there= exists: c & "console.rhh";
+    if: there;
+      return: c;
+    end:
+  end:
+  // A compiler with its libraries inside (rhyst bundle) unpacks them on first use. //
+  got= unpack_bundle: |;
+  if: got != none;
+    return: got;
+  end:
+  return: d
+end:
+
+// Where the libraries of this version are unpacked: $XDG_DATA_HOME/rhyst/<version>/, or ~/.local/share/rhyst/<version>/. //
+define: data_dir;
+  base= env: "XDG_DATA_HOME";
+  if: base == none or base == "";
+    h= home: |;
+    base= h & "/.local/share";
+  end:
+  base= clean: base;
+  return: base & "/rhyst/" & VERSION & "/"
+end:
+
+// Your own libraries: $XDG_DATA_HOME/rhyst/lib/, or ~/.local/share/rhyst/lib/. //
+define: user_dir;
+  base= env: "XDG_DATA_HOME";
+  if: base == none or base == "";
+    h= home: |;
+    base= h & "/.local/share";
+  end:
+  base= clean: base;
+  return: base & "/rhyst/lib/"
+end:
+
+// Makes a folder and the ones above it. //
+define: make_path, path;
+  parts= split: path, "/";
+  at= "";
+  for: part, parts;
+    if: part != "";
+      at= at & part;
+      here= exists: at & "/";
+      if: not here;
+        create_folder: at;
+      end:
+    end:
+    at= at & "/";
+  end:
+  return: none
+end:
+
+// The part of a compiler file that holds libraries (an archive written after the code), or none. //
+define: bundle_of, me;
+  size= len: me;
+  if: size < 64;
+    return: none;
+  end:
+  trailer= slice_bytes: me, size - 32, size;
+  start= get_int: trailer, 0, 8;
+  code= get_int: trailer, 8, 8;
+  from= start + code;
+  if: from + 8 > size - 32;
+    return: none;
+  end:
+  region= slice_bytes: me, from, size - 32;
+  magic= text_of: region, 0, 4;
+  if: magic != "RHA1";
+    return: none;
+  end:
+  return: region
+end:
+
+// Unpacks the libraries inside this compiler. Gives the folder, or none if it has none. //
+define: unpack_bundle;
+  me= read_bytes: ME;
+  kind= type: me;
+  if: kind == "fail";
+    return: none;
+  end:
+  region= bundle_of: me;
+  if: region == none;
+    return: none;
+  end:
+  dest= data_dir: |;
+  make_path: dest;
+  count= get_int: region, 4, 4;
+  at= 8;
+  i= 0;
+  while: i < count;
+    got= get_text: region, at;
+    at= got[1];
+    size= get_int: region, at, 4;
+    at= at + 4;
+    data= slice_bytes: region, at, at + size;
+    at= at + size;
+    name= got[0];
+    pieces= split: name, "/";
+    n= len: pieces;
+    if: n > 1;
+      folder= join: pieces, "/";
+      cut= len: pieces[n - 1];
+      full= len: folder;
+      sub= slice: folder, 0, full - cut;
+      make_path: dest & sub;
+    end:
+    write_bytes: dest & name, data;
+    i= i + 1;
+  end:
+  write: dest & ".ok", VERSION;
+  return: dest
+end:
+
+// Every file under a folder, with names written from that folder. //
+define: walk_folder, root, rel, names, datas;
+  list= list_folder: root & rel;
+  for: name, list;
+    r= rel & name;
+    full= root & r;
+    isdir= exists: full & "/";
+    if: isdir;
+      deeper= r & "/";
+      walk_folder: root, deeper, names, datas;
+    else;
+      data= read_bytes: full;
+      push: names, r;
+      push: datas, data;
     end:
   end:
   return: none
 end:
 
-define: compile, path;
-  load_program: path;
+// rhyst bundle out [compiler]: a copy of the compiler (this one, or the given file) with RhystLib inside it, so that one file is the whole install. //
+define: bundle, given;
+  count= len: given;
+  if: count < 2;
+    quit: "error: rhyst bundle out [compiler]";
+  end:
+  out= given[1];
+  source= ME;
+  if: count > 2;
+    source= given[2];
+  end:
+  root= lib_dir: |;
+  names= [];
+  datas= [];
+  walk_folder: root, "", names, datas;
+  blob= write_archive: names, datas;
+  me= read_bytes: source;
+  kind= type: me;
+  if: kind == "fail";
+    quit: "error: can't read " & source;
+  end:
+  size= len: me;
+  trailer= slice_bytes: me, size - 32, size;
+  start= get_int: trailer, 0, 8;
+  code= get_int: trailer, 8, 8;
+  body= slice_bytes: me, 0, start + code;
+  add_bytes: body, blob;
+  add_bytes: body, trailer;
+  write_bytes: out, body;
+  os= env: "OS";
+  if: os != "Windows_NT";
+    run_program: "chmod", "+x", out;
+  end:
+  all= len: body;
+  files= len: names;
+  print:; "wrote " & out & " (" & all & " bytes, " & files & " files inside)" |;
+  return: 0
+end:
+
+LIBDIR= none
+
+define: lib_dir;
+  if: LIBDIR == none;
+    global LIBDIR= find_lib: |;
+  end:
+  return: LIBDIR
+end:
+
+define: is_absolute, p;
+  if: starts: p, "/";
+    return: true;
+  end:
+  size= len: p;
+  if: WINDOWS and size > 1;
+    return: p[1] == ":";
+  end:
+  return: false
+end:
+
+// Reads one source file into the program: its lines for messages, its functions, structs, enums and top-level code. //
+// Gives the files it uses. //
+// Every file the compile read, with what it held, and every file it looked for and did not find. A cached build is good while all of it is the same. //
+MANIFEST= []
+
+CACHING= false
+
+define: note_file, path, content;
+  if: CACHING;
+    h= hash: content;
+    push: MANIFEST, [path, h];
+  end:
+  return: none
+end:
+
+// exists:, remembering when the answer is no. //
+define: probe, path;
+  there= exists: path;
+  if: not there and CACHING;
+    push: MANIFEST, [path, ""];
+  end:
+  return: there
+end:
+
+define: load_file, file, mains;
+  src= read: file;
+  kind= type: src;
+  if: kind == "fail";
+    why= text: src;
+    why= replace: why, "fail: ", "";
+    quit:; "error: " & why |;
+  end:
+  note_file: file, src;
+  bom= char_of: 65279;
+  marked= starts: src, bom;
+  if: marked;
+    size= len: src;
+    src= slice: src, 1, size;
+  end:
+  file_lines= lines_of: src;
+  offset= len: LINES;
+  n= 0;
+  for: l, file_lines;
+    n= n + 1;
+    trimmed= trim: l;
+    push: LINES, [file, n, trimmed];
+  end:
+  push: LINES, [file, n + 1, ""];
+  global FILE= file;
+  global FLINES= file_lines;
+  global OFFSET= offset;
+  tokens= lex: src;
+  p= parse: tokens;
+  for: f, p[1];
+    push: FUNC_LIST, f;
+  end:
+  for: s, p[2];
+    if: STRUCTS[s[0]] == none;
+      STRUCTS[s[0]]= s;
+    end:
+  end:
+  for: e, p[3];
+    push: ENUM_LIST, e;
+  end:
+  // nat: and alias: lines of a library are declarations, not code to run. //
+  kept= [];
+  for: st, p[4];
+    is_decl= false;
+    if: st[0] == "expr" and st[2][0] == "call";
+      c= st[2];
+      args= c[2];
+      count= len: args;
+      if: c[1] == "nat" and count == 4;
+        declare_native: args[0][1], args[1][1], args[2][1], args[3][1];
+        is_decl= true;
+      elif: c[1] == "alias";
+        ALIASES[args[0][1]]= args[1][1];
+        is_decl= true;
+      elif: c[1] == "ext" and count == 2;
+        EXTERNS[args[0][1]]= args[1][1];
+        is_decl= true;
+      elif: c[1] == "lnk" and count == 1;
+        push: LINKS, args[0][1];
+        is_decl= true;
+      end:
+    end:
+    if: not is_decl;
+      push: kept, st;
+    end:
+  end:
+  push: mains, kept;
+  return: p[0]
+end:
+
+// Works out which file a use: line names. Gives the path, or none for a built-in library. //
+define: find_use, u, file;
+  // A name with a folder in it, or a .rhy file, is a path. Anything else is looked up in RhystLib. //
+  is_rhy= ends: u, ".rhy";
+  is_hdr= ends: u, ".rhh";
+  slashed= contains: u, "/";
+  if: is_rhy or is_hdr or slashed;
+    own= clean: u;
+    abs= is_absolute: own;
+    if: not abs;
+      dir= folder_of: file;
+      own= dir & own;
+    end:
+    there= probe: own;
+    if: not there;
+      quit:; "error: no file " & own & "\n  --> " & file |;
+    end:
+    return: own;
+  end:
+  lib= u;
+  // u: name.rhl is the old spelling of u: name. //
+  is_rhl= ends: u, ".rhl";
+  is_rhy= ends: u, ".rhy";
+  if: is_rhl or is_rhy;
+    size= len: u;
+    lib= slice: u, 0, size - 4;
+  end:
+  dir= lib_dir: |;
+  own= dir & lib & ".rhy";
+  head= dir & lib & ".rhh";
+  has_head= probe: head;
+  if: has_head;
+    return: head;
+  end:
+  there= probe: own;
+  // Libraries of your own go in the user folder, which a new version of the compiler leaves alone. //
+  mine= user_dir: |;
+  if: not there;
+    head= mine & lib & ".rhh";
+    has_head= probe: head;
+    if: has_head;
+      return: head;
+    end:
+    own= mine & lib & ".rhy";
+    there= probe: own;
+  end:
+  if: not there;
+    hint= "Libraries are .rhh (header) and .rhy (code) files in RhystLib (" & dir & "). Put yours there, or run: rhyst setup";
+    names= [];
+    found= exists: dir;
+    if: found;
+      all= list_folder: dir;
+      for: f, all;
+        is_lib= ends: f, ".rhy";
+        is_h= ends: f, ".rhh";
+        if: is_lib or is_h;
+          size= len: f;
+          short= slice: f, 0, size - 4;
+          push: names, short;
+        end:
+      end:
+    end:
+    near= closest: lib, names;
+    if: near != none;
+      hint= "Did you mean " & near & ".rhh? " & hint;
+    end:
+    quit:; "error: there is no library called " & lib & "\n" & hint & "\n  --> " & file |;
+  end:
+  return: own
+end:
+
+// Which library has a function of this name? Looks at the declarations in RhystLib. Gives the library, or none. //
+define: home_of, name;
+  dir= lib_dir: |;
+  found= exists: dir;
+  if: not found;
+    return: none;
+  end:
+  all= list_folder: dir;
+  for: f, all;
+    is_lib= ends: f, ".rhy";
+    is_h= ends: f, ".rhh";
+    if: is_lib or is_h;
+      text= read: dir & f;
+      kind= type: text;
+      if: kind == "text";
+        a= contains: text, "nat: " & name & ",";
+        b= contains: text, "@ " & name & ",";
+        c= contains: text, "@ " & name & ";";
+        d= contains: text, "alias: " & name & ",";
+        found_here= a or b or c or d;
+        if: found_here;
+          size= len: f;
+          lib_name= slice: f, 0, size - 4;
+          return: lib_name;
+        end:
+      end:
+    end:
+  end:
+  return: none
+end:
+
+// Parses the files and everything they use, and leaves the whole program in the code generator's globals. //
+SEEN= {}
+// Archives named by lnk: lines of the headers that were loaded, and objects given on the command line. //
+LINKS= []
+WIN_TARGET= false
+OBJECTS= []
+
+// A header (x.rhh) has its code in x.rhy beside it. Gives that file, or none. //
+define: code_of_header, file;
+  is_hdr= ends: file, ".rhh";
+  if: not is_hdr;
+    return: none;
+  end:
+  size= len: file;
+  stem= slice: file, 0, size - 4;
+  impl= stem & ".rhy";
+  there= probe: impl;
+  if: there;
+    return: impl;
+  end:
+  return: none
+end:
+
+// Loads a library from RhystLib unless it is loaded already. //
+define: ensure_lib, name, mains;
+  own= find_use: name, ENTRY;
+  if: SEEN[own] == none;
+    SEEN[own]= true;
+    uses= load_file: own, mains;
+    impl= code_of_header: own;
+    if: impl != none;
+      SEEN[impl]= true;
+      uses= load_file: impl, mains;
+    end:
+  end:
+  return: none
+end:
+
+define: load_program, files;
+  global ENTRY= files[0];
+  seen= SEEN;
+  all_mains= [];
+  // standard.rhy is always loaded: len, push, text, type and the rest. //
+  ensure_lib: "standard", all_mains;
+  for: root, files;
+    todo= [root];
+    mains= [];
+    while: true;
+      left= len: todo;
+      if: left == 0;
+        break;
+      end:
+      file= pop: todo;
+      if: seen[file] == none;
+        seen[file]= true;
+        uses= load_file: file, mains;
+        impl= code_of_header: file;
+        if: impl != none;
+          push: todo, impl;
+        end:
+        for: raw, uses;
+          pieces= split: raw, ",";
+          for: piece, pieces;
+            u= trim: piece;
+            if: u != "";
+              own= find_use: u, file;
+              if: own != none;
+                push: todo, own;
+              end:
+            end:
+          end:
+        end:
+      end:
+    end:
+    // Libraries' top-level code runs before the program's own. //
+    i= len: mains;
+    while: i > 0;
+      i= i - 1;
+      for: s, mains[i];
+        push: MAIN, s;
+      end:
+    end:
+  end:
+  return: none
+end:
+
+HOST= "elf64"
+TARGETS= ["elf64", "exe64"]
+
+// Proofs: q: statements are checked at build time and cost nothing at run time. //
+define: is_requirement, st;
+  if: st[0] != "expr";
+    return: false;
+  end:
+  e= st[2];
+  return: e[0] == "call" and e[1] == "requires"
+end:
+
+define: put_node, line, parts;
+  return: ["expr", line, ["call", "put", parts, line]]
+end:
+
+define: text_node, t;
+  return: ["str", t]
+end:
+
+define: assign_node, line, name, value;
+  return: ["assign", line, name, false, value, none, none]
+end:
+
+define: var_node, name, line;
+  return: ["var", name, line]
+end:
+
+// Says what a requirement's statements print: B<i> before it starts, and Q<i> ok or Q<i> bad <value> after. //
+define: say, line, i, tag, rest;
+  mark= char_of: 1;
+  parts= [["str", mark & tag & i & rest]];
+  return: ["expr", line, ["call", "put", parts, line]]
+end:
+
+define: say_value, line, i, tag, rest, name, tail;
+  mark= char_of: 1;
+  parts= [["str", mark & tag & i & rest], ["var", name, line], ["str", tail]];
+  return: ["expr", line, ["call", "put", parts, line]]
+end:
+
+// Gives the statements that check requirement number i. //
+define: proof_of, i, st;
+  line= st[1];
+  args= st[2][2];
+  n= len: args;
+  out= [];
+  first= say: line, i, "B", "\n";
+  push: out, first;
+  if: n == 1 or n == 2;
+    expect= ["bool", true];
+    if: n == 2;
+      expect= args[1];
+    end:
+    push: out, ["assign", line, "__p", false, args[0], none, none];
+    push: out, ["assign", line, "__e", false, expect, none, none];
+    same= ["bin", "==", ["var", "__p", line], ["var", "__e", line]];
+    good= say: line, i, "Q", " ok\n";
+    bad= say_value: line, i, "Q", " bad ", "__p", "\n";
+    push: out, ["if", line, [[same, [good]]], [bad]];
+    return: out;
+  end:
+  shape= n == 4;
+  if: shape;
+    shape= args[0][0] == "var";
+  end:
+  if: not shape;
+    file_error:; line - OFFSET, "requires: write  q: claim  or  q: value, expected  or  q: n, from, to, claim" |;
+  end:
+  name= args[0][1];
+  lo= args[1];
+  hi= args[2];
+  limit= 10000000;
+  zero= ["int", 0];
+  one= ["int", 1];
+  flag= ["var", "__f", line];
+  push: out, ["assign", line, "__f", false, zero, none, none];
+  count= ["bin", "+", ["bin", "-", hi, lo], one];
+  huge_say= say: line, i, "Q", " bad more than 10000000 cases to check\n";
+  set_flag= ["assign", line, "__f", false, one, none, none];
+  push: out, ["if", line, [[["bin", ">", count, ["int", limit]], [huge_say, set_flag]]], []];
+  fail_body= [set_flag];
+  c= ["var", "__c", line];
+  shown_name= say_value: line, i, "Q", " bad " & name & " = ", name, " gives ";
+  shown_claim= ["expr", line, ["call", "put", [["var", "__c", line], ["str", "\n"]], line]];
+  push: fail_body, shown_name;
+  push: fail_body, shown_claim;
+  push: fail_body, ["break", line];
+  not_true= ["not", ["bin", "==", c, ["bool", true]]];
+  body= [["assign", line, "__c", false, args[3], none, none], ["if", line, [[not_true, fail_body]], []]];
+  idle= ["bin", "==", flag, zero];
+  push: out, ["if", line, [[idle, [["for", line, name, lo, hi, body]]]], []];
+  done= say: line, i, "Q", " ok\n";
+  push: out, ["if", line, [[idle, [done]]], []];
+  return: out
+end:
+
+// Takes the requirements out of the program and gives them. //
+define: take_requirements;
+  found= [];
+  keep= [];
+  for: st, MAIN;
+    is_req= is_requirement: st;
+    if: is_req;
+      push: found, st;
+    else;
+      push: keep, st;
+    end:
+  end:
+  global MAIN= keep;
+  return: found
+end:
+
+// What the child process does: builds a program of just the proofs, runs it and reports what it printed. //
+define: prove_child, files;
+  load_program: files;
+  found= take_requirements: |;
+  proof= [];
+  for: st, MAIN;
+    // Constants stay, because functions may use them. //
+    if: st[0] == "assign" and st[6] == true;
+      push: proof, st;
+    end:
+  end:
+  // A proof that never ends is stopped after ten seconds. //
+  first_line_of_found= found[0][1];
+  wait= ["expr", first_line_of_found, ["call", "sleep", [["int", 10000]], first_line_of_found]];
+  say_stop= ["expr", first_line_of_found, ["call", "error", [["str", "the proof ran for more than 10 seconds"]], first_line_of_found]];
+  leave= ["expr", first_line_of_found, ["call", "exit", [["int", 1]], first_line_of_found]];
+  push: FUNC_LIST, ["__watchdog", [], [wait, say_stop, leave], first_line_of_found];
+  start= ["expr", first_line_of_found, ["call", "spawn", [["call", "__watchdog", [], first_line_of_found]], first_line_of_found]];
+  push: proof, start;
+  i= 0;
+  for: st, found;
+    more= proof_of: i, st;
+    for: x, more;
+      push: proof, x;
+    end:
+    i= i + 1;
+  end:
+  // The program ends at once, without waiting for the watchdog. //
+  push: proof, ["expr", first_line_of_found, ["call", "exit", [["int", 0]], first_line_of_found]];
+  global MAIN= proof;
+  unused= [];
+  ensure_lib: "console", unused;
+  ensure_lib: "time", unused;
+  ensure_lib: "system", unused;
+  image= build_image: none;
+  exe= temp_program: |;
+  save: image, exe;
+  r= run_command: exe;
+  delete_file: exe;
+  kind= type: r;
+  if: kind == "fail";
+    why= text: r;
+    quit:; "error: can't run the proofs: " & why |;
+  end:
+  mark= char_of: 1;
+  put: r.output;
+  put:; mark & "E" & r.code & "\n" & r.error |;
+  return: 0
+end:
+
+// The text of a failure: what the program said, without the position line. //
+define: first_line, text;
+  all= split: text, "\n";
+  line= trim: all[0];
+  line= replace: line, "error: ", "";
+  return: line
+end:
+
+// Checks every requirement of the program in a separate process. Rejects the build if one fails. //
+define: prove_all, files;
+  found= take_requirements: |;
+  count= len: found;
+  if: count == 0;
+    return: none;
+  end:
+  skip= env: "RHYST_NOPROOF";
+  if: skip != none;
+    return: none;
+  end:
+  r= run_command: ME, "proof", files;
+  kind= type: r;
+  if: kind == "fail";
+    why= text: r;
+    quit:; "error: can't run the proofs: " & why |;
+  end:
+  if: r.code != 0;
+    error: r.error;
+    exit: 1;
+  end:
+  mark= char_of: 1;
+  halves= split: r.output, mark & "E";
+  rows= split: halves[0], "\n";
+  results= {};
+  last= -1;
+  for: row, rows;
+    size= len: row;
+    marked= starts: row, mark;
+    if: size > 2 and marked;
+      tag= slice: row, 1, 2;
+      rest= slice: row, 2, size;
+      if: tag == "B";
+        last= number: rest;
+      elif: tag == "Q";
+        words= split: rest, " ";
+        id= words[0];
+        cut= len: id;
+        results[id]= slice: rest, cut + 1, size - 2;
+      end:
+    end:
+  end:
+  crash= "";
+  parts= len: halves;
+  if: parts > 1;
+    after= split: halves[1], "\n";
+    more= len: after;
+    if: more > 1;
+      crash= first_line: after[1];
+    end:
+  end:
+  rejected= 0;
+  i= 0;
+  for: st, found;
+    got= results["" & i];
+    where= LINES[st[1] - 1];
+    shown= where[1];
+    message= none;
+    if: got == none;
+      if: i == last;
+        message= crash;
+      end:
+    else;
+      good= starts: got, "ok";
+      if: not good;
+        size= len: got;
+        message= slice: got, 4, size;
+      end:
+    end:
+    if: message != none;
+      error:; "Rejected line " & shown & ", output: " & message & "\n  --> " & where[0] & ":" & shown & "\n   |  " & where[2] |;
+      rejected= rejected + 1;
+    end:
+    i= i + 1;
+  end:
+  if: rejected > 0;
+    exit: 1;
+  end:
+  return: none
+end:
+
+// Turns the loaded program into an executable image for a target: elf64 or exe64. //
+// Did the program load this library? //
+define: uses_library, name;
+  all= keys: SEEN;
+  for: k, all;
+    a= ends: k, "/" & name & ".rhh";
+    b= ends: k, "/" & name & ".rhy";
+    if: a or b;
+      return: true;
+    end:
+  end:
+  return: false
+end:
+
+// Reads every .rho and .rha that the program names or was given. Gives the objects. //
+define: load_objects;
+  found= [];
+  dir= lib_dir: |;
+  paths= [];
+  for: l, LINKS;
+    // A program for Windows takes the Windows archive of a library when there is one: name-windows.rha. //
+    base= dir;
+    pick= base & l & ".rha";
+    have= probe: pick;
+    if: not have;
+      base= user_dir: |;
+      pick= base & l & ".rha";
+    end:
+    if: WIN_TARGET;
+      other= base & l & "-windows.rha";
+      there= probe: other;
+      if: there;
+        pick= other;
+      end:
+    end:
+    push: paths, pick;
+  end:
+  for: o, OBJECTS;
+    push: paths, o;
+  end:
+  for: p, paths;
+    b= read_bytes: p;
+    kind= type: b;
+    if: kind == "fail";
+      quit: "error: can't read " & p;
+    end:
+    note_file: p, b;
+    is_archive= ends: p, ".rha";
+    if: is_archive;
+      got= read_archive: b, p;
+      k= type: got;
+      if: k == "text";
+        quit: "error: " & got;
+      end:
+      for: o, got;
+        push: found, o;
+      end:
+    else;
+      o= read_object: b, p;
+      k= type: o;
+      if: k == "text";
+        quit: "error: " & o;
+      end:
+      push: found, o;
+    end:
+  end:
+  return: found
+end:
+
+// Joins the program with the objects it calls into. Does nothing when it calls into none. //
+define: link_all, made;
+  open= len: UNRES;
+  if: open == 0;
+    return: made;
+  end:
+  objs= load_objects: |;
+  got= link_image: made[0], UNRES, GNAMES, objs, WIN_TARGET;
+  kind= type: got;
+  if: kind == "text";
+    quit: "error: " & got;
+  end:
+  return: got
+end:
+
+// An object file for the program: its code, still open where it calls or points outside. //
+define: build_object, files;
+  global OBJ_MODE= true;
+  load_program: files;
+  prove_all: files;
+  made= generate: |;
+  bytes_out= make_object: |;
+  return: bytes_out
+end:
+
+define: build_image, target;
   // RHYST_PLAIN=1 turns the optimizer off. //
   plain= env: "RHYST_PLAIN";
   if: plain != none;
     global OPTIMIZE= false;
   end:
   made= generate: |;
-  // The runtime is this compiler's own front part, unless RHYST_RUNTIME names a runtime file to use instead. //
+  mapfile= env: "RHYST_MAP";
+  if: mapfile != none;
+    rows= [];
+    names= keys: ADDRS;
+    for: k, names;
+      push: rows, k & " " & ADDRS[k];
+    end:
+    body= join: rows, "\n";
+    write: mapfile, body;
+  end:
+  made= link_all: made;
+  host= "elf64";
+  if: WINDOWS;
+    host= "exe64";
+  end:
+  if: target == none;
+    target= host;
+  end:
+  // The runtime is this compiler's own front part, unless RHYST_RUNTIME names a file, or the target is the other system. //
+  // Programs without windows get the smaller runtime, which has no drawing code. //
   other= env: "RHYST_RUNTIME";
+  wants_gui= uses_library: "gui";
+  dir= lib_dir: |;
+  if: other == none and wants_gui;
+    full= dir & "runtime/" & target;
+    there= exists: full;
+    if: there;
+      other= full;
+    elif: target != host;
+      quit:; "error: the " & target & " runtime is not in " & dir & "runtime. Run: rhyst setup" |;
+    end:
+  elif: other == none and target != host;
+    small= dir & "runtime/" & target & "-core";
+    other= small;
+    there= exists: small;
+    if: not there;
+      other= dir & "runtime/" & target;
+      there= exists: other;
+      if: not there;
+        quit:; "error: the " & target & " runtime is not in " & dir & "runtime. Run: rhyst setup" |;
+      end:
+    end:
+  end:
   if: other != none;
     out= read_bytes: other;
-    if: type: out | == "fail";
+    kind= type: out;
+    if: kind == "fail";
       quit:; "error: can't read the runtime " & other |;
     end:
-    while: len: out | % 4096 != 0;
-      add_int: out, 0, 1;
+    note_file: other, out;
+    size= len: out;
+    pad= 4096 - size % 4096;
+    if: pad < 4096;
+      zeros= bytes: pad;
+      add_bytes: out, zeros;
     end:
     offset= len: out;
   else;
@@ -193,6 +1035,191 @@ define: compile, path;
   add_int: out, made[1], 8;
   add_int: out, 362175613010, 8;
   return: out
+end:
+
+define: cache_folder;
+  d= env: "RHYST_CACHE";
+  if: d == none;
+    h= home: |;
+    d= with_slash: h;
+    d= d & ".cache/rhyst";
+  end:
+  d= with_slash: d;
+  return: d
+end:
+
+// What a build depends on besides the files it reads. Gives none when the build should not be cached. //
+define: cache_key, files, target;
+  off= env: "RHYST_NOCACHE";
+  if: off != none;
+    return: none;
+  end:
+  pwd= env: "PWD";
+  if: pwd == none;
+    pwd= "";
+  end:
+  // Programs in a temporary folder are not worth keeping. //
+  in_temp= starts: pwd, "/tmp/";
+  for: f, files;
+    temp= starts: f, "/tmp/";
+    if: temp or in_temp;
+      return: none;
+    end:
+  end:
+  me= read_bytes: ME;
+  kind= type: me;
+  if: kind == "fail";
+    return: none;
+  end:
+  mine= hash: me;
+  dir= lib_dir: |;
+  parts= [VERSION, mine, "" & target, pwd, dir];
+  for: name, ["RHYST_PLAIN", "RHYST_NOPROOF", "RHYST_RUNTIME", "RHYST_LIB"];
+    v= env: name;
+    push: parts, "" & v;
+  end:
+  for: f, files;
+    push: parts, f;
+  end:
+  all= join: parts, "\n";
+  key= hash: all;
+  return: key
+end:
+
+// The finished program from the cache, if every file it was built from is the same. Gives bytes or none. //
+define: cache_load, key;
+  dir= cache_folder: |;
+  idx= dir & key & ".idx";
+  there= exists: idx;
+  if: not there;
+    return: none;
+  end:
+  text= read: idx;
+  kind= type: text;
+  if: kind != "text";
+    return: none;
+  end:
+  rows= split: text, "\n";
+  want= rows[0];
+  i= 1;
+  count= len: rows;
+  while: i < count;
+    row= rows[i];
+    i= i + 1;
+    if: row == "";
+      continue;
+    end:
+    cells= split: row, "\t";
+    path= cells[0];
+    h= cells[1];
+    if: h == "";
+      found= exists: path;
+      if: found;
+        return: none;
+      end:
+    else;
+      b= read_bytes: path;
+      k= type: b;
+      if: k == "fail";
+        return: none;
+      end:
+      now= hash: b;
+      if: now != h;
+        return: none;
+      end:
+    end:
+  end:
+  bin= dir & key & ".bin";
+  image= read_bytes: bin;
+  k= type: image;
+  if: k == "fail";
+    return: none;
+  end:
+  got= hash: image;
+  if: got != want;
+    return: none;
+  end:
+  return: image
+end:
+
+// Keeps a finished program with the files it was built from. A problem here is never an error: the build is only slower next time. //
+define: cache_save, key, image;
+  dir= cache_folder: |;
+  made= exists: dir;
+  if: not made;
+    create_folder: dir;
+  end:
+  // A folder that grew past 400 files is emptied. //
+  all= list_folder: dir;
+  kind= type: all;
+  if: kind == "list";
+    n= len: all;
+    if: n > 400;
+      for: f, all;
+        delete_file: dir & f;
+      end:
+    end:
+  end:
+  seen= {};
+  lines= [];
+  digest= hash: image;
+  push: lines, digest;
+  for: m, MANIFEST;
+    if: seen[m[0]] == none;
+      seen[m[0]]= true;
+      push: lines, m[0] & "\t" & m[1];
+    end:
+  end:
+  text= join: lines, "\n";
+  bin= dir & key & ".bin";
+  idx= dir & key & ".idx";
+  r= write_bytes: bin, image;
+  w= write: idx, text;
+  return: none
+end:
+
+// Libraries that live in objects run their top-level code first, through __inits, which the linker writes. //
+define: call_inits;
+  have_links= len: LINKS;
+  have_objects= len: OBJECTS;
+  if: have_links == 0 and have_objects == 0;
+    return: none;
+  end:
+  EXTERNS["__inits"]= 0;
+  first= ["expr", 0, ["call", "__inits", [], 0]];
+  all= [first];
+  for: s, MAIN;
+    push: all, s;
+  end:
+  global MAIN= all;
+  return: none
+end:
+
+define: compile, files, target;
+  windows_target= WINDOWS;
+  if: target != none;
+    windows_target= target == "exe64";
+  end:
+  if: windows_target;
+    global SYS_OK= false;
+  end:
+  global WIN_TARGET= windows_target;
+  key= cache_key: files, target;
+  if: key != none;
+    hit= cache_load: key;
+    if: hit != none;
+      return: hit;
+    end:
+  end:
+  global CACHING= key != none;
+  load_program: files;
+  call_inits: |;
+  prove_all: files;
+  image= build_image: target;
+  if: key != none;
+    cache_save: key, image;
+  end:
+  return: image
 end:
 
 define: save, image, out;
@@ -231,8 +1258,8 @@ define: temp_program;
   return: dir & "/rhyst-run-" & n
 end:
 
-define: execute, file, rest;
-  image= compile: file;
+define: execute, files, rest;
+  image= compile: files, none;
   exe= temp_program: |;
   save: image, exe;
   code= run_program: exe, rest;
@@ -246,8 +1273,7 @@ define: execute, file, rest;
   return: code
 end:
 
-define: build, given;
-  file= clean: given[1];
+define: stem, file;
   out= base_name: file;
   dots= split: out, ".";
   n= len: dots;
@@ -255,53 +1281,213 @@ define: build, given;
     head= slice: dots, 0, n - 1;
     out= join: head, ".";
   end:
-  i= 2;
+  return: out
+end:
+
+// build a.rhy b.rhy ... [-o name] [-f elf64|exe64] //
+// rhyst header out.rhh top.txt a.rhy b.rhy ... writes the header of an archive: top.txt (the comment that tells how to use it), then an ext: line for every function in the files, then lnk: with the name of out. //
+define: header, given;
   count= len: given;
+  if: count < 4;
+    quit: "error: header needs out.rhh, a comment file and the .rhy files";
+  end:
+  out= clean: given[1];
+  top= read: given[2];
+  kind= type: top;
+  if: kind == "fail";
+    quit: "error: can't read " & given[2];
+  end:
+  global ENTRY= clean: given[3];
+  names= [];
+  seen_names= {};
+  i= 3;
+  while: i < count;
+    file= clean: given[i];
+    mains= [];
+    uses= load_file: file, mains;
+    i= i + 1;
+  end:
+  rows= [];
+  for: f, FUNC_LIST;
+    first= slice: f[0], 0, 1;
+    if: first != "_" and seen_names[f[0]] == none;
+      seen_names[f[0]]= true;
+      n= len: f[1];
+      push: rows, "ext: " & f[0] & ", " & n;
+    end:
+  end:
+  rows= sort: rows;
+  base= stem: out;
+  text= top & "\n" & join: rows, "\n" | & "\nlnk: " & base & "\n";
+  r= write: out, text;
+  return: 0
+end:
+
+FORMATS= ["elf64", "exe64", "elf32", "exe32", "rho", "rha"]
+
+define: build, given;
+  files= [];
+  i= 1;
+  count= len: given;
+  while: i < count;
+    g= given[i];
+    is_source= ends: g, ".rhy";
+    is_object= ends: g, ".rho";
+    is_archive= ends: g, ".rha";
+    if: is_source;
+      c= clean: g;
+      push: files, c;
+    elif: is_object or is_archive;
+      c= clean: g;
+      push: OBJECTS, c;
+    else;
+      break;
+    end:
+    i= i + 1;
+  end:
+  have= len: files;
+  if: have == 0;
+    quit: "error: build needs at least one .rhy file";
+  end:
+  out= none;
+  fmt= none;
   while: i < count;
     o= given[i];
     value= none;
     if: i + 1 < count;
       value= given[i + 1];
     end:
+    step= 1;
+    dashed= starts: o, "-";
+    short= none;
+    if: dashed;
+      size= len: o;
+      short= slice: o, 1, size;
+    end:
+    is_format= has: FORMATS, short;
     if: o == "-o";
       if: value == none;
         quit: "error: -o needs a name";
       end:
       out= clean: value;
+      step= 2;
     elif: o == "-f";
-      target= "elf64";
-      if: WINDOWS;
-        target= "win64";
+      if: value == "win64";
+        value= "exe64";
       end:
-      known= value == "elf64" or value == "elf32" or value == "win64" or value == "win32";
+      known= has: FORMATS, value;
       if: not known;
-        quit: "error: -f needs elf64, elf32, win64 or win32";
+        quit: "error: -f needs one of elf64 exe64 rho rha";
       end:
-      if: value != target;
-        quit:; "error: this build of rhyst can't target " & value & ". It builds " & target & " programs" |;
+      if: fmt != none;
+        quit: "error: only one format at a time";
       end:
+      fmt= value;
+      step= 2;
+    elif: is_format;
+      if: fmt != none;
+        quit: "error: only one format at a time";
+      end:
+      fmt= short;
     elif: o == "--release" or o == "--pgo" or o == "--small" or o == "--native" or o == "--debug";
       quit:; "error: " & o & " is planned but not built yet" |;
     else;
       quit:; "error: unknown option " & o |;
     end:
-    i= i + 2;
+    i= i + step;
   end:
-  if: WINDOWS;
-    name= base_name: out;
-    dotted= contains: name, ".";
-    if: not dotted;
-      out= out & ".exe";
+  // The name decides the format only when no format was asked for. //
+  if: fmt == none and out != none;
+    as_rho= ends: out, ".rho";
+    as_rha= ends: out, ".rha";
+    if: as_rho;
+      fmt= "rho";
+    elif: as_rha;
+      fmt= "rha";
+    end:
+  end:
+  if: fmt == "elf32" or fmt == "exe32";
+    quit:; "error: " & fmt & " is not supported: the code generator and the runtime are 64-bit only. Use elf64 or exe64" |;
+  end:
+  stem_name= stem: files[0];
+  if: fmt == "rho" or fmt == "rha";
+    if: out == none;
+      out= stem_name & "." & fmt;
+    end:
+  else;
+    if: out == none;
+      out= stem_name;
+    end:
+    windows_out= WINDOWS;
+    if: fmt != none;
+      windows_out= fmt == "exe64";
+    end:
+    if: windows_out;
+      name= base_name: out;
+      dotted= contains: name, ".";
+      if: not dotted;
+        out= out & ".exe";
+      end:
+    end:
+  end:
+  for: f, files;
+    if: out == f;
+      quit: "error: the output would overwrite the source file, choose another -o";
     end:
   end:
   rhy= ends: out, ".rhy";
   rhl= ends: out, ".rhl";
-  if: out == file or rhy or rhl;
+  if: rhy or rhl;
     quit: "error: the output would overwrite the source file, choose another -o";
   end:
-  image= compile: file;
+  if: fmt == "rho";
+    obj= build_object: files;
+    save_plain: obj, out;
+    return: 0;
+  end:
+  if: fmt == "rha";
+    build_archive: files, out;
+    return: 0;
+  end:
+  image= compile: files, fmt;
   save: image, out;
   return: 0
+end:
+
+// One .rho for each .rhy, bundled. Each is built by its own process, because the code generator holds one program at a time. //
+define: build_archive, files, out;
+  names= [];
+  objects= [];
+  for: f, files;
+    base= stem: f;
+    part= out & "." & base & ".tmp";
+    code= run_program: ME, "build", f, "-rho", "-o", part;
+    if: code != 0;
+      quit: "error: could not build " & f;
+    end:
+    b= read_bytes: part;
+    delete_file: part;
+    push: names, base;
+    push: objects, b;
+  end:
+  bundle= write_archive: names, objects;
+  save_plain: bundle, out;
+  return: none
+end:
+
+define: save_plain, image, out;
+  there= exists: out;
+  if: there;
+    delete_file: out;
+  end:
+  r= write_bytes: out, image;
+  kind= type: r;
+  if: kind == "fail";
+    why= text: r;
+    why= replace: why, "fail: ", "";
+    quit:; "error: " & why |;
+  end:
+  return: none
 end:
 
 define: run_tests, dir;
@@ -333,13 +1519,13 @@ define: run_tests, dir;
   return: 0
 end:
 
-define: bench, file;
+define: bench, files;
   t= clock: |;
-  compile: file;
+  compile: files, none;
   compiled= clock: |;
   compiled= compiled - t;
   t= clock: |;
-  code= execute: file, [];
+  code= execute: files, [];
   total= clock: |;
   ran= total - t - compiled;
   if: ran < 0;
@@ -347,6 +1533,69 @@ define: bench, file;
   end:
   error:; "compile: " & compiled & "ms\nrun:     " & ran & "ms" |;
   return: code
+end:
+
+// Copies a folder of RhystLib into place: the libraries, the guides and the runtimes. //
+define: copy_folder, from, to;
+  create_folder: to;
+  names= list_folder: from;
+  for: name, names;
+    src= from & name;
+    probe= src & "/";
+    isdir= exists: probe;
+    if: isdir;
+      inner= src & "/";
+      copy_to= to & name & "/";
+      copy_folder: inner, copy_to;
+    else;
+      data= read_bytes: src;
+      dest= to & name;
+      write_bytes: dest, data;
+    end:
+  end:
+  return: none
+end:
+
+// rhyst setup [folder]: puts RhystLib where the compiler looks for it. //
+define: setup, given;
+  beside= folder_of: ME;
+  source= none;
+  for: c, [beside & "RhystLib/", beside & "../RhystLib/"];
+    there= exists: c & "console.rhh";
+    if: there and source == none;
+      source= c;
+    end:
+  end:
+  if: source == none;
+    // A one-file install carries its libraries: unpack them again (this also repairs a damaged copy). //
+    got= unpack_bundle: |;
+    if: got != none;
+      print:; "RhystLib is in " & got |;
+      return: 0;
+    end:
+    quit:; "error: no RhystLib folder beside the compiler (" & beside & "). Download it from the Rhyst repository." |;
+  end:
+  target= none;
+  count= len: given;
+  if: count > 1;
+    given_dir= clean: given[1];
+    target= with_slash: given_dir;
+  end:
+  chosen= target;
+  if: target == none;
+    chosen= lib_dir: |;
+  end:
+  if: chosen != source;
+    copy_folder: source, chosen;
+  end:
+  if: target != none;
+    cfg= config_path: |;
+    cfg_dir= folder_of: cfg;
+    create_folder: cfg_dir;
+    write: cfg, target;
+  end:
+  print:; "RhystLib is in " & chosen |;
+  return: 0
 end:
 
 define: cli, given;
@@ -359,11 +1608,22 @@ define: cli, given;
   if: cmd == "help";
     print: HELP;
     return: 0;
-  elif: cmd == "fmt";
-    quit: "error: fmt is planned but not built yet";
   elif: cmd == "version";
     print:; "rhyst " & VERSION |;
     return: 0;
+  elif: cmd == "libdir";
+    d= lib_dir: |;
+    print: d;
+    return: 0;
+  elif: cmd == "setup";
+    code= setup: given;
+    return: code;
+  elif: cmd == "header";
+    code= header: given;
+    return: code;
+  elif: cmd == "bundle";
+    code= bundle: given;
+    return: code;
   elif: cmd == "test";
     dir= ".";
     if: count > 1;
@@ -371,31 +1631,52 @@ define: cli, given;
     end:
     code= run_tests: dir;
     return: code;
-  elif: cmd == "build" or cmd == "run" or cmd == "check" or cmd == "new" or cmd == "bench";
+  elif: cmd == "build" or cmd == "run" or cmd == "check" or cmd == "new" or cmd == "bench" or cmd == "proof";
     if: count < 2;
       quit:; "error: missing file name\n\n" & HELP |;
     end:
-    file= clean: given[1];
+    // The .rhy files that follow the command are the program. What comes after them is for the program (run) or options (build). //
+    files= [];
+    i= 1;
+    while: i < count;
+      g= given[i];
+      if: ends: g, ".rhy";
+        c= clean: g;
+        push: files, c;
+        i= i + 1;
+      else;
+        break;
+      end:
+    end:
     if: cmd == "build";
       code= build: given;
       return: code;
-    elif: cmd == "run";
-      rest= slice: given, 2, count;
-      code= execute: file, rest;
+    end:
+    have= len: files;
+    if: have == 0 and cmd != "new";
+      quit:; "error: " & cmd & " needs a .rhy file" |;
+    end:
+    if: cmd == "run";
+      rest= slice: given, i, count;
+      code= execute: files, rest;
       return: code;
     elif: cmd == "check";
-      compile: file;
+      compile: files, none;
       return: 0;
+    elif: cmd == "proof";
+      code= prove_child: files;
+      return: code;
     elif: cmd == "bench";
-      code= bench: file;
+      code= bench: files;
       return: code;
     end:
+    file= clean: given[1];
     there= exists: file;
     if: there;
       quit:; "error: can't create " & file & ": it already exists" |;
     end:
     create_folder: file;
-    write:; file & "/main.rhy", "use: console.rhl\n\nrun:\nprint: \"Hello, World!\"\nend:\n" |;
+    write:; file & "/main.rhy", "u: console\np: \"Hello, World!\"\n" |;
     print:; "created " & file & "/main.rhy" |;
     return: 0;
   end:

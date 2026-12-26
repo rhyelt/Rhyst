@@ -1,0 +1,50 @@
+// math: code. The names and how to use them are in math.rhh. //
+@ abs, n;
+? n < 0;
+  ^ 0 - n;
+~
+^ n
+
+@ min, a, b;
+? b < a;
+  ^ b;
+~
+^ a
+
+@ max, a, b;
+? b > a;
+  ^ b;
+~
+^ a
+
+@ sign, n;
+? n < 0;
+  ^ -1;
+~
+? n > 0;
+  ^ 1;
+~
+^ 0
+
+@ clamp, n, low, high;
+? n < low;
+  ^ low;
+~
+? n > high;
+  ^ high;
+~
+^ n
+
+@ gcd, a, b;
+a= abs: a;
+b= abs: b;
+# b != 0;
+  rest= a % b;
+  a= b;
+  b= rest;
+~
+^ a
+
+alias: ab, abs
+alias: mn, min
+alias: mx, max

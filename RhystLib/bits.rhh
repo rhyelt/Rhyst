@@ -1,0 +1,9 @@
+// bits: use: bits
+// bit_and a, b; bit_or a, b; bit_xor a, b; bit_not a; shift_left a, n; shift_right a, n -> all on ints
+
+nat: bit_and, 320, 2, 2
+nat: bit_or, 321, 2, 2
+nat: bit_xor, 322, 2, 2
+nat: bit_not, 323, 1, 1
+nat: shift_left, 324, 2, 2
+nat: shift_right, 325, 2, 2

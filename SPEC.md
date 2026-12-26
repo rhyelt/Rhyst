@@ -1,12 +1,13 @@
-# Rhyst v0.1
+# Rhyst v0.5
 
-All-purpose fast compiled programming language. Runs on Linux x86_64 and Windows x86_64. Each build of the compiler produces programs for its own system
-(`elf64` on Linux, `win64` on Windows).
+All-purpose fast compiled programming language. Runs on Linux x86_64 and Windows x86_64, and either compiler builds programs for both
+(`-f elf64`, `-f exe64`). The day-to-day documents are `RhystLib/READ.md` (how an AI agent uses the language) and `RhystLib/SYNTAX.md` (the whole
+syntax, including the short forms). This file is the reference for how the compiler and runtime work.
 
 ## Build and use
 
 ```sh
-scripts/build.sh                  # builds build/rhyst
+sh build.sh                       # builds build/rhyst and installs RhystLib
 build/rhyst run examples/hello.rhy
 build/rhyst build examples/hello.rhy -o hello
 cargo test --release              # the tests, run against build/rhyst
@@ -41,7 +42,7 @@ See `examples/` for conditions, loops, structs, enums, `match:`, `none`, errors,
 
 ## Libraries
 
-Enable with `use: name.rhl`. `standard` is always on.
+Enable with `u: name` (`use: name.rhl` is the old spelling and still works). `standard` is always on.
 
 - `standard`: len push text number type read write channel send receive
 - `console`:
@@ -120,7 +121,7 @@ Enable with `use: name.rhl`. `standard` is always on.
   - `code= run_program: "vim", "notes.txt"` runs a program on this terminal and gives its exit code. A list stands for its
     items, so `run_program: "vim", files` passes every name in `files`. `self_path:` is the
     path of the running program.
-  - `r= run_command: "git", "status"` runs a program and waits for it. No shell is involved: each parameter is one
+  - `r= run_command: "git", "status"` runs a program and waits for it. A list stands for its items. No shell is involved: each parameter is one
     argument. Gives `r.code`, `r.output` and `r.error`, or a fail value if the program can't be started.
 - `http`: get post
   - `r= get: url` and `r= post: url, body` give `r.status` and `r.body`, or a fail value if the server can't be reached.
@@ -128,7 +129,18 @@ Enable with `use: name.rhl`. `standard` is always on.
   - HTTPS uses `curl` on Linux (it must be installed) and WinHTTP on Windows.
 - `json`: to_json parse_json
 
-`use: mine.rhl` loads your own file from the same folder.
+`use: name` loads `name.rhy` from RhystLib, always: there is no other place libraries are looked up. RhystLib is found from
+`RHYST_LIB`, else the folder named in `~/.config/rhyst/lib` (`%APPDATA%\rhyst\lib` on Windows), else `~/Documents/RhystLib`, else the
+`RhystLib` folder beside (or one above) the compiler. `rhyst setup [folder]` copies it into place and records the folder. A use of
+`.rhy` file or of a path (`u: ./helpers.rhy`) loads that file, relative to the file that names it. The built-in libraries need no file but have one, whose
+comment header lists their functions; `use:` takes a comma list. `rhyst build a.rhy b.rhy` makes one program from several files.
+
+## Proofs
+
+`q: ...` (`requires:`) statements are removed from the program and checked at build time by a second run of the compiler (`rhyst proof`), which
+builds a program of just the proofs, plus the program's functions and `cst` globals, and runs it. `q: claim`, `q: value, expected` and
+`q: n, from, to, claim` (every int in the range, at most 10,000,000) each print a result that the build reads. A wrong claim, or a failure such as
+overflow, stops the build with `Rejected line N, output: ...`. Setting `RHYST_NOPROOF=1` skips them.
 
 ## The compiler
 
@@ -148,18 +160,18 @@ freshly built `build/rhyst` over `seed/rhyst-linux-x86_64` (and `build/rhyst.exe
 
 ## How it works
 
-`bootstrap/lexer.rhl` and `bootstrap/parser.rhl` build the syntax tree. `bootstrap/codegen.rhl` emits x86_64 machine
+`bootstrap/lexer.rhy` and `bootstrap/parser.rhy` build the syntax tree. `bootstrap/codegen.rhy` emits x86_64 machine
 code directly. `runtime/rt.rs` is a freestanding runtime (no libc) that is prepended to the generated code,
 so compiling a program needs no assembler, linker or C compiler. The built-in functions are listed in
-`BUILTIN_TABLE` in `bootstrap/codegen.rhl`; the runtime implements them by number.
+`nat:` lines in the library files; the runtime implements them by number.
 
 ## Optimizer
 
 Functions that are provably all-int, and loops whose work is all-int (including top-level loops), are compiled by
-`bootstrap/ir.rhl`: an IR with basic blocks, live-range renaming, graph-coloring register allocation with move
+`bootstrap/ir.rhy`: an IR with basic blocks, live-range renaming, graph-coloring register allocation with move
 coalescing, common subexpression elimination, loop-invariant code motion, recursive inlining, accumulator
 recursion-to-loop, range analysis, loop unrolling, modulo induction and float-unit divisibility tests.
-`bootstrap/native.rhl` holds the exact version of an int function. If optimized code hits overflow, division by
+`bootstrap/native.rhy` holds the exact version of an int function. If optimized code hits overflow, division by
 zero or the stack limit, it reruns the call or loop in the exact or generic version, so results and error messages
 do not change. This relies on the optimized code having no side effects.
 
@@ -181,7 +193,7 @@ as soon as that operation finishes. Everything else is handled by the GC.
 
 - Optimization of general code on globals, decimals, text and lists: it is still tagged and checked at runtime.
 - Compile-time freeing beyond expression temporaries (variables, lists, maps and records are left to the GC).
-- Targets `elf32`, `win32`, and cross-compiling programs from one system to the other.
+- Targets `elf32` and `exe32`: the code generator and runtime are 64-bit only.
 - Flags `--release`, `--pgo`, `--small`, `--native`, `--debug`.
 - Commands `fmt`, `add`, `remove`, and the REPL.
 
@@ -190,3 +202,21 @@ as soon as that operation finishes. Everything else is handled by the GC.
 - Ints are 63-bit (overflow is an error). Decimals are 128-bit.
 - `cst` stops reassignment, and binds a deep read-only copy of lists, maps and records.
 - Each `spawn:` is an OS thread, and its stack is not reclaimed until the program exits.
+
+## Objects, archives, headers, librhy
+
+Files: `.rhy` source, `.rhh` header (usage comment, `nat:` `alias:` `ext:` `lnk:` lines), `.rho` object, `.rha` archive. `-f rho` writes an object: the
+machine code of one program with relocations (kind 1 code address, 2 data address, 3 global slot, 4 call to a name another file defines). `-f rha` writes one object
+per source file, bundled. A build links the objects it was given and the archives named by `lnk:` in the headers it loaded, pulling only the members that the
+program calls, and runs each pulled object's top-level code first. Calls across objects use the generic entry of a function: nothing is inlined across files.
+
+The runtime comes in two sizes: with the window code (programs that load gui) and without (about 200 KB instead of 445 KB).
+
+`librhy` (RhystLib/librhy.rhh, RhystLib/librhy/*.rhy, built into librhy.rha) is the C library's work written in Rhyst on top of `sys:`, `addr:`, `peek:` and `poke:`:
+memory, C strings, characters, numbers, files, printf, processes, time, sockets, DNS, plain http, decimal math (libm, about 10 digits), qsort and bsearch (through `fnp:` and `callp:`),
+signals (ignore, default or a Rhyst handler), and locks and semaphores for threads (`cas:` and futex). On Windows it is a second archive, `librhy-windows.rha`, picked automatically for `-f exe64`: the same names, written with `win:` calls to kernel32 and ws2_32. No fork family (`fok exv wtp dp2`) and no `alm` there; signals are Ctrl+C and close.
+
+`win: "dll", "Function", a, b, ...` calls a Windows library function (up to 8 values; gives the whole 64-bit rax, so mask a 32-bit result with `% 4294967296`). `winctl: fnp, ignore` runs a Rhyst function on Ctrl+C. Both are for Windows programs only; `sys:` is for Linux only. Not in it: https (it would need TLS).
+
+Builds are cached: `~/.cache/rhyst` (or RHYST_CACHE) keeps each finished program with the hash of every file it was built from, the files it looked for and did not find, the compiler itself
+and the options. A build with the same inputs is a file copy. Set RHYST_NOCACHE=1 to turn it off. Programs under /tmp are not cached.

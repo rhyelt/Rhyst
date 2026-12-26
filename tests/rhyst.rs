@@ -2,6 +2,9 @@ use std::{fs, process::Command};
 
 /// The compiler under test. RHYST_BIN points it at another build, such as a release binary.
 fn rhyst() -> String {
+    // Tests do not fill the build cache of whoever runs them. The cache test turns it back on.
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| std::env::set_var("RHYST_NOCACHE", "1"));
     std::env::var("RHYST_BIN").unwrap_or_else(|_| format!("{}/build/rhyst{}", env!("CARGO_MANIFEST_DIR"), std::env::consts::EXE_SUFFIX))
 }
 
@@ -54,7 +57,7 @@ failures! {
     did_you_mean_function: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nprnt: 1" => "Did you mean print: ?";
     did_you_mean_own_function: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\ndefine: greet;\nreturn: 1\n\nprint:; geret:" => "Did you mean greet: ?";
     did_you_mean_variable: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\ncount= 1\nprint: coutn" => "Did you mean count?";
-    did_you_mean_library: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nuse: maths.rhl\nprint: 1" => "Did you mean math.rhl?";
+    did_you_mean_library: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nuse: maths.rhl\nprint: 1" => "Did you mean math.rhh?";
     parameter_range: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: 1, 2" => "bytes: takes 0 to 1 parameters, got 2";
     byte_out_of_range: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: [1]\nb[0]= 300" => "a byte is a number from 0 to 255, got 300";
     bytes_index_outside: "use: list.rhl\nuse: math.rhl\nuse: text.rhl\nuse: json.rhl\nuse: bytes.rhl\nuse: bits.rhl\nb= bytes: [1]\nprint: b[4]" => "index 4 is outside 1 bytes";
@@ -73,7 +76,7 @@ failures! {
     deadlock: "b= channel:\nprint:; receive: b" => "deadlock";
     infinite_recursion: "define: f;\nreturn:; f:\n\nf:" => "stack overflow";
     call_without_nest: "print: len: \"a\"" => "needs :; instead of :";
-    missing_library: "print:; sqrt: 4" => "Add  use: math.rhl";
+    missing_library: "print:; sqrt: 4" => "Add  u: math  at the top";
     unknown_function: "nope: 1" => "no function called 'nope'";
     unclosed_text: "print: \"abc" => "missing its closing";
 }
@@ -195,7 +198,7 @@ fn print_needs_console_library() {
     fs::write(&path, "print: 1").unwrap();
     let (ok, _, err) = run(path.to_str().unwrap());
     let _ = fs::remove_file(&path);
-    assert!(!ok && err.contains("Add  use: console.rhl"), "{err}");
+    assert!(!ok && err.contains("Add  u: console  at the top"), "{err}");
 }
 
 #[test]
@@ -595,5 +598,344 @@ fn bootstraps() {
     let first = build(&rhyst(), "bootstrap/rhyst.rhy", &exe("stage1"));
     let second = build(&path("stage1"), "bootstrap/rhyst.rhy", &exe("stage2"));
     assert!(first == second, "the compiler doesn't reproduce itself");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+fn run_in(dir: &std::path::Path, lib: Option<&std::path::Path>, args: &[&str]) -> (bool, String, String) {
+    let mut c = Command::new(rhyst());
+    c.current_dir(dir).args(args);
+    if let Some(l) = lib {
+        c.env("RHYST_LIB", l);
+    }
+    let o = c.output().unwrap();
+    (o.status.success(), String::from_utf8_lossy(&o.stdout).replace('\r', ""), String::from_utf8_lossy(&o.stderr).replace('\r', ""))
+}
+
+#[test]
+fn compact_syntax() {
+    let (dir, _) = scratch("compact");
+    fs::write(dir.join("t.rhy"), "u: console, math\n@ fact, n;\n? n < 2;\n  ^ 1;\n~\nrest= fact: n - 1;\n^ n * rest\n$total= 0\n## i, 1..5;\n  total= total + i\np:; fact: 5\np: total\nk= {x: 1, t: 2}\np: k.x, \" \", k.t\n? total > 100;\n  p: \"big\";\n?? total > 10;\n  p: \"mid\";\n?!;\n  p: \"small\";\n~\n").unwrap();
+    let (ok, out, err) = run_in(&dir, None, &["run", "t.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "120\n15\n1 2\nmid\n");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn requires_proves_or_rejects() {
+    let (dir, _) = scratch("requires");
+    let head = "u: console\n@ fact, n;\n? n < 2;\n  ^ 1;\n~\nrest= fact: n - 1;\n^ n * rest\n";
+    fs::write(dir.join("ok.rhy"), format!("{head}q:; fact: 5 | , 120\nq:; n, 1, 10, fact: n | >= n\nq:; fact: 3 | == 6\np: \"ran\"\n")).unwrap();
+    let (ok, out, err) = run_in(&dir, None, &["run", "ok.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "ran\n");
+    fs::write(dir.join("bad.rhy"), format!("{head}q:; fact: 5 | , 120\nq:; fact: 6 | , 719\np: \"ran\"\n")).unwrap();
+    let (ok, out, err) = run_in(&dir, None, &["run", "bad.rhy"]);
+    assert!(!ok);
+    assert_eq!(out, "");
+    assert!(err.starts_with("Rejected line 9, output: 720\n"), "{err}");
+    fs::write(dir.join("all.rhy"), format!("{head}q:; n, 1, 25, fact: n | > 0\n")).unwrap();
+    let (ok, _, err) = run_in(&dir, None, &["run", "all.rhy"]);
+    assert!(!ok);
+    assert!(err.starts_with("Rejected line 8, output: integer overflow"), "{err}");
+    fs::write(dir.join("big.rhy"), format!("{head}q:; n, 1, 100000000, n > 0\n")).unwrap();
+    let (ok, _, err) = run_in(&dir, None, &["run", "big.rhy"]);
+    assert!(!ok);
+    assert!(err.starts_with("Rejected line 8, output: more than 10000000 cases"), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn rhystlib_and_files() {
+    let (dir, _) = scratch("rhystlib");
+    let lib = dir.join("lib");
+    fs::create_dir_all(&lib).unwrap();
+    // A RhystLib folder holds every library, so this one starts as a copy of the real one.
+    for f in fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("RhystLib")).unwrap() {
+        let f = f.unwrap().path();
+        if f.extension().map_or(false, |x| x == "rhy" || x == "rhh" || x == "rha") {
+            fs::copy(&f, lib.join(f.file_name().unwrap())).unwrap();
+        }
+    }
+    fs::write(lib.join("tools.rhy"), "// tools: double: n\n@ double, n;\n^ n * 2\n").unwrap();
+    fs::write(dir.join("two.rhy"), "u: console\np: \"two\"\n").unwrap();
+    fs::write(dir.join("one.rhy"), "u: console, tools\nu: ./two.rhy\np:; double: 21\n").unwrap();
+    let (ok, out, err) = run_in(&dir, Some(&lib), &["run", "one.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "two\n42\n");
+    // Libraries come from RhystLib only, never from the program's own folder.
+    fs::write(dir.join("tools.rhy"), "@ double, n;\n^ 0\n").unwrap();
+    let (ok, out, _) = run_in(&dir, Some(&lib), &["run", "one.rhy"]);
+    assert!(ok);
+    assert_eq!(out, "two\n42\n");
+    let (ok, _, err) = run_in(&dir, Some(&dir.join("empty")), &["run", "one.rhy"]);
+    assert!(!ok);
+    assert!(err.contains("there is no library called"), "{err}");
+    // Several files build into one program, and their top-level code runs in order.
+    fs::write(dir.join("a.rhy"), "u: console\np: \"a\"\n").unwrap();
+    fs::write(dir.join("b.rhy"), "u: console\np: \"b\"\np:; helper:\n").unwrap();
+    fs::write(dir.join("c.rhy"), "@ helper;\n^ \"from c\"\n").unwrap();
+    let (ok, out, err) = run_in(&dir, Some(&lib), &["run", "a.rhy", "b.rhy", "c.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "a\nb\nfrom c\n");
+    let (ok, _, err) = run_in(&dir, Some(&lib), &["build", "a.rhy", "b.rhy", "c.rhy", "-o", "joined"]);
+    assert!(ok, "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn cross_targets() {
+    if under_wine() {
+        return;
+    }
+    let (dir, _) = scratch("targets");
+    let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("RhystLib");
+    if !lib.join("runtime").join("exe64").exists() {
+        return;
+    }
+    fs::write(dir.join("h.rhy"), "u: console\np: \"hi\"\n").unwrap();
+    let other = if cfg!(windows) { "elf64" } else { "exe64" };
+    let (ok, _, err) = run_in(&dir, Some(&lib), &["build", "h.rhy", "-f", other, "-o", "cross"]);
+    assert!(ok, "{err}");
+    let name = if cfg!(windows) { "cross" } else { "cross.exe" };
+    let bytes = fs::read(dir.join(name)).unwrap();
+    assert_eq!(&bytes[..2], if cfg!(windows) { &b"\x7fE"[..] } else { &b"MZ"[..] });
+    let (ok, _, err) = run_in(&dir, Some(&lib), &["build", "h.rhy", "-f", "elf32"]);
+    assert!(!ok);
+    assert!(err.contains("64-bit"), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+fn repo_lib() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("RhystLib")
+}
+
+#[test]
+fn objects_and_archives() {
+    let (dir, _) = scratch("objects");
+    let lib = repo_lib();
+    fs::write(dir.join("calc.rhy"), "u: console\nCOUNT= 0\n@ twice, n;\nglobal COUNT= COUNT + 1;\n^ n * 2\n@ calls;\n^ COUNT\np: \"calc init\"\n").unwrap();
+    fs::write(dir.join("main.rhy"), "u: console\next: twice, 1\next: calls, 0\np:; twice: 21 |\np:; twice: 4 |, \" \", calls: |\n").unwrap();
+    let want = "calc init\n42\n8 2\n";
+    let ok = |args: &[&str]| {
+        let (ok, _, err) = run_in(&dir, Some(&lib), args);
+        assert!(ok, "{args:?}: {err}");
+    };
+    ok(&["build", "calc.rhy", "-rho"]);
+    ok(&["build", "calc.rhy", "-rha", "-o", "lib.rha"]);
+    ok(&["build", "calc.rhy", "-o", "named.rho"]);
+    assert!(dir.join("named.rho").exists());
+    for object in ["calc.rho", "lib.rha"] {
+        ok(&["build", "main.rhy", object, "-o", "prog"]);
+        // A Windows compiler makes prog.exe, which this test can not run.
+        if dir.join("prog").exists() {
+            let o = Command::new(dir.join("prog")).output().unwrap();
+            assert_eq!(String::from_utf8(o.stdout).unwrap(), want, "{object}");
+        } else {
+            assert!(dir.join("prog.exe").exists());
+            let _ = fs::remove_file(dir.join("prog.exe"));
+        }
+    }
+    // A function nobody defines is an error that names it.
+    fs::write(dir.join("bad.rhy"), "u: console\next: nope, 0\np:; nope: |\n").unwrap();
+    let (ok, _, err) = run_in(&dir, Some(&lib), &["build", "bad.rhy", "lib.rha", "-o", "bad"]);
+    assert!(!ok && err.contains("there is no function called 'nope'"), "{err}");
+    // One format at a time, and 32-bit is not built.
+    let (ok, _, err) = run_in(&dir, Some(&lib), &["build", "calc.rhy", "-rho", "-elf64"]);
+    assert!(!ok && err.contains("only one format at a time"), "{err}");
+    let (ok, _, err) = run_in(&dir, Some(&lib), &["build", "calc.rhy", "-elf32"]);
+    assert!(!ok && err.contains("not supported"), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn librhy() {
+    use std::io::{Read, Write};
+    let (dir, _) = scratch("librhy");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut s, _) = server.accept().unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = s.read(&mut buf).unwrap();
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello").unwrap();
+    });
+    let file = dir.join("data.txt");
+    let src = format!(
+        r#"u: console, librhy
+a= mal: 64
+mst: a, 65, 5
+poke: a + 5, 1, 0
+t= c2t: a
+p: t
+q= t2c: "hello world"
+needle= t2c: "wor"
+w= ssr: q, needle
+d= w - q
+p: d
+n= pnt: "%05d|%-4d|%x|%s|%c\n", [42, 7, 255, "ok", 65]
+wra: "{path}", "one\ntwo\n"
+fd= opn: "{path}", "r"
+l1= gts: fd
+l2= gts: fd
+l3= gts: fd
+cls: fd
+p: l1
+p: l2
+p: l3
+date= gmt: 1700000000
+f= fmt: "%Y-%m-%d %H:%M:%S %a", date
+p: f
+r= shl: "exit 3"
+p: r
+h= hget: "http://127.0.0.1:{port}/"
+p: h["status"]
+p: h["body"]
+s= hget: "https://example.com/"
+k= type: s
+p: k
+"#,
+        path = file.display()
+    );
+    fs::write(dir.join("t.rhy"), src).unwrap();
+    let (ok, out, err) = run_in(&dir, Some(&repo_lib()), &["run", "t.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(
+        out,
+        "AAAAA\n6\n00042|7   |ff|ok|A\none\ntwo\nnone\n2023-11-14 22:13:20 Tue\n3\n200\nhello\nfail\n"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn build_cache() {
+    // A build is kept with the files it came from, used while they are the same, and dropped when one changes.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("cache-test-{}", std::process::id()));
+    let cache = dir.join("cache");
+    fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("c.rhy");
+    let build = |text: &str| {
+        fs::write(&src, text).unwrap();
+        let o = Command::new(rhyst()).current_dir(&dir).env_remove("RHYST_NOCACHE").env("PWD", &dir).env("RHYST_CACHE", &cache)
+            .args(["run", "c.rhy"]).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).replace('\r', "")
+    };
+    let kept = || fs::read_dir(&cache).map_or(0, |d| d.count());
+    assert_eq!(build("u: console\np: \"one\"\n"), "one\n");
+    assert_eq!(kept(), 2, "a program and its list of files");
+    assert_eq!(build("u: console\np: \"one\"\n"), "one\n");
+    assert_eq!(kept(), 2);
+    assert_eq!(build("u: console\np: \"two\"\n"), "two\n", "an edited file is built again");
+    assert_eq!(kept(), 2, "the same program replaces its old entry");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn librhy_math_sort_threads() {
+    let (dir, _) = scratch("librhy2");
+    let src = r#"u: console, librhy
+@ cmpint, a, b;
+x= peek: a, 4;
+y= peek: b, 4;
+^ x - y
+@ worker, m, counter, n;
+i= 0;
+while: i < n;
+  mxl: m;
+  v= peek: counter, 8;
+  poke: counter, 8, v + 1;
+  mxu: m;
+  i= i + 1;
+end:
+^ 0
+s= sni: 1
+c= csn: 1
+e= exo: 1
+l= lgn: 2
+close= s > 0.84147098 and s < 0.84147099 and c > 0.54030230 and c < 0.54030231 and e > 2.7182818 and e < 2.7182819 and l > 0.6931471 and l < 0.6931472
+p: close
+arr= cal: 6, 4
+vals= [50, 3, 99, 7, 1, 20]
+i= 0
+for: v, vals;
+  poke: arr + i * 4, 4, v;
+  i= i + 1;
+end:
+f= fnp: cmpint
+qso: arr, 6, 4, f
+out= []
+i= 0
+while: i < 6;
+  item= peek: arr + i * 4, 4;
+  push: out, item;
+  i= i + 1;
+end:
+p: out
+m= mxn: |
+counter= cal: 1, 8
+spawn:; worker: m, counter, 5000 |
+spawn:; worker: m, counter, 5000 |
+slp: 300
+total= peek: counter, 8
+p: total
+"#;
+    // Signals 10 and 12 and kill are Linux's; Windows has Ctrl+C only.
+    let signals = r#"r= sgi: 10
+p: r
+flag= cal: 1, 8
+@ onsig, n;
+poke: flag, 8, n;
+^ 0
+h= fnp: onsig
+sgh: 12, h
+me= pid: |
+kil: me, 12
+slp: 50
+got= peek: flag, 8
+p: got
+"#;
+    let src = if under_wine() { src.to_string() } else { format!("{src}{signals}") };
+    fs::write(dir.join("t.rhy"), src).unwrap();
+    let (ok, out, err) = run_in(&dir, Some(&repo_lib()), &["run", "t.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, if under_wine() { "true\n[1, 3, 7, 20, 50, 99]\n10000\n" } else { "true\n[1, 3, 7, 20, 50, 99]\n10000\n0\n12\n" });
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn librhy_portable() {
+    // memory, numbers and text helpers make no system calls, so they run on every target.
+    let (dir, _) = scratch("librhy3");
+    let src = "u: console, librhy\np= mal: 64\npoke: p, 8, 12345\nq= cal: 1, 16\nmcp: q, p, 8\nv= peek: q, 8\nprint: v\nh= ita: 255, 16\nprint: h\nr= isq: 144\nprint: r\n";
+    fs::write(dir.join("t.rhy"), src).unwrap();
+    let (ok, out, err) = run_in(&dir, Some(&repo_lib()), &["run", "t.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "12345\nff\n12\n");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn one_file_install() {
+    // `rhyst bundle` puts RhystLib inside a copy of the compiler; that copy works with no library folder anywhere.
+    if under_wine() {
+        return;
+    }
+    let (dir, _) = scratch("onefile");
+    let exe = dir.join(format!("rhyst{}", std::env::consts::EXE_SUFFIX));
+    let o = Command::new(rhyst()).env("RHYST_LIB", repo_lib()).args(["bundle"]).arg(&exe).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    fs::write(dir.join("t.rhy"), "u: console, math\nx= sqrt: 16\np: x\n").unwrap();
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(&exe).current_dir(&dir).env_clear().env("HOME", &home).env("PATH", "/usr/bin:/bin").env("RHYST_NOCACHE", "1").args(args).output().unwrap()
+    };
+    let o = run(&["run", "t.rhy"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "4\n", "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(home.join(".local/share/rhyst").exists(), "the libraries are unpacked once, in the user's data folder");
+    let o = run(&["build", "t.rhy", "-f", "exe64", "-o", "t.exe"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(dir.join("t.exe").exists());
     fs::remove_dir_all(&dir).unwrap();
 }

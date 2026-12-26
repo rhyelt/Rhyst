@@ -1,0 +1,291 @@
+// Object files (.rho), archives (.rha) and the linker. //
+// .rho: "RHO1", blob, data start, definitions, relocations, global names. Numbers are 4 bytes, little-endian. //
+// Relocation kinds: 1 address of code in this file, 2 address of data in this file, 3 global variable slot, 4 call to a name that another file defines. //
+// .rha: "RHA1", member count, then each member: name, size, the .rho. //
+
+BASE= 268435456
+
+define: put_text, out, t;
+  size= len: t;
+  add_int: out, size, 4;
+  add_bytes: out, t;
+  return: none
+end:
+
+define: get_text, b, at;
+  size= get_int: b, at, 4;
+  t= text_of: b, at + 4, at + 4 + size;
+  return: [t, at + 4 + size]
+end:
+
+// Turns what the code generator just made into the bytes of a .rho. Needs OBJ_MODE to have been on. //
+define: make_object;
+  out= bytes: 0;
+  add_bytes: out, "RHO1";
+  flags= 0;
+  if: USED_SYS;
+    flags= 1;
+  end:
+  add_int: out, flags, 4;
+  size= len: CODE;
+  add_int: out, size, 4;
+  add_bytes: out, CODE;
+  add_int: out, DATA_START, 4;
+  defs= [];
+  all= keys: ADDRS;
+  for: k, all;
+    slashed= contains: k, "/";
+    if: not slashed;
+      push: defs, k;
+    end:
+  end:
+  n= len: defs;
+  add_int: out, n, 4;
+  for: k, defs;
+    put_text: out, k;
+    add_int: out, ADDRS[k], 4;
+  end:
+  rel= [];
+  for: r, RELOCS;
+    push: rel, r;
+  end:
+  for: g, GREFS;
+    push: rel, [3, g[0], g[1], ""];
+  end:
+  for: u, UNRES;
+    push: rel, [4, u[0], 0, u[1]];
+  end:
+  n= len: rel;
+  add_int: out, n, 4;
+  for: r, rel;
+    add_int: out, r[0], 1;
+    add_int: out, r[1], 4;
+    add_int: out, r[2], 4;
+    put_text: out, r[3];
+  end:
+  n= len: GNAMES;
+  add_int: out, n, 4;
+  for: g, GNAMES;
+    put_text: out, g;
+  end:
+  return: out
+end:
+
+// Reads a .rho back. Gives a map, or a text if the bytes are not one. //
+define: read_object, b, label;
+  size= len: b;
+  if: size < 8;
+    return: "not a .rho file: " & label;
+  end:
+  magic= text_of: b, 0, 4;
+  if: magic != "RHO1";
+    return: "not a .rho file: " & label;
+  end:
+  o= {};
+  o["flags"]= get_int: b, 4, 4;
+  n= get_int: b, 8, 4;
+  o["blob"]= slice_bytes: b, 12, 12 + n;
+  at= 12 + n;
+  o["data"]= get_int: b, at, 4;
+  at= at + 4;
+  count= get_int: b, at, 4;
+  at= at + 4;
+  defs= {};
+  names= [];
+  i= 0;
+  while: i < count;
+    got= get_text: b, at;
+    at= got[1];
+    defs[got[0]]= get_int: b, at, 4;
+    push: names, got[0];
+    at= at + 4;
+    i= i + 1;
+  end:
+  o["defs"]= defs;
+  o["names"]= names;
+  count= get_int: b, at, 4;
+  at= at + 4;
+  relocs= [];
+  i= 0;
+  while: i < count;
+    kind= get_int: b, at, 1;
+    where= get_int: b, at + 1, 4;
+    value= get_int: b, at + 5, 4;
+    got= get_text: b, at + 9;
+    at= got[1];
+    push: relocs, [kind, where, value, got[0]];
+    i= i + 1;
+  end:
+  o["relocs"]= relocs;
+  count= get_int: b, at, 4;
+  at= at + 4;
+  globals= [];
+  i= 0;
+  while: i < count;
+    got= get_text: b, at;
+    at= got[1];
+    push: globals, got[0];
+    i= i + 1;
+  end:
+  o["globals"]= globals;
+  o["label"]= label;
+  return: o
+end:
+
+// A .rha holds .rho files. Gives their objects. //
+define: read_archive, b, label;
+  magic= text_of: b, 0, 4;
+  if: magic != "RHA1";
+    return: "not a .rha file: " & label;
+  end:
+  count= get_int: b, 4, 4;
+  at= 8;
+  found= [];
+  i= 0;
+  while: i < count;
+    got= get_text: b, at;
+    at= got[1];
+    size= get_int: b, at, 4;
+    at= at + 4;
+    part= slice_bytes: b, at, at + size;
+    at= at + size;
+    o= read_object: part, label & "(" & got[0] & ")";
+    kind= type: o;
+    if: kind == "text";
+      return: o;
+    end:
+    push: found, o;
+    i= i + 1;
+  end:
+  return: found
+end:
+
+define: write_archive, names, objects;
+  out= bytes: 0;
+  add_bytes: out, "RHA1";
+  n= len: names;
+  add_int: out, n, 4;
+  i= 0;
+  for: n, names;
+    put_text: out, n;
+    one= objects[i];
+    size= len: one;
+    add_int: out, size, 4;
+    add_bytes: out, one;
+    i= i + 1;
+  end:
+  return: out
+end:
+
+define: pad16, code;
+  while: true;
+    at= len: code;
+    if: at % 16 == 0;
+      break;
+    end:
+    add_bytes: code, 204;
+  end:
+  return: none
+end:
+
+// Joins the program (code, how many globals, the calls it left open, its global names) with the objects it needs. //
+// Gives [code, globals], or a text that says what is missing. //
+define: link_image, code, unresolved, main_names, objects, windows;
+  index= {};
+  for: o, objects;
+    for: n, o["names"];
+      if: index[n] == none;
+        index[n]= o;
+      end:
+    end:
+  end:
+  pulled= [];
+  taken= {};
+  todo= [];
+  for: u, unresolved;
+    push: todo, u[1];
+  end:
+  while: true;
+    left= len: todo;
+    if: left == 0;
+      break;
+    end:
+    name= pop: todo;
+    if: name != "__inits";
+      o= index[name];
+      if: o == none;
+        return: "there is no function called '" & name & "' in the libraries that were linked";
+      end:
+      if: taken[o["label"]] == none;
+        taken[o["label"]]= true;
+        if: windows and o["flags"] == 1;
+          return: o["label"] & " makes Linux system calls, so it can not go into a program for Windows";
+        end:
+        push: pulled, o;
+        for: r, o["relocs"];
+          if: r[0] == 4;
+            push: todo, r[3];
+          end:
+        end:
+      end:
+    end:
+  end:
+  pad16: code;
+  starts= {};
+  for: o, pulled;
+    starts[o["label"]]= len: code;
+    add_bytes: code, o["blob"];
+    pad16: code;
+  end:
+  inits= len: code;
+  for: o, pulled;
+    add_hex: code, "4889e2e8";
+    here= len: code;
+    add_int: code, starts[o["label"]] - here - 4, 4;
+  end:
+  add_hex: code, "c3";
+  pad16: code;
+  tail= bytes: 16;
+  add_bytes: code, tail;
+  slots= {};
+  count= 0;
+  for: g, main_names;
+    slots[g]= count;
+    count= count + 1;
+  end:
+  where_is= {};
+  for: o, pulled;
+    for: n, o["names"];
+      where_is[n]= starts[o["label"]] + o["defs"][n];
+    end:
+  end:
+  where_is["__inits"]= inits;
+  for: u, unresolved;
+    to= where_is[u[1]];
+    set_int: code, u[0], to - u[0] - 4, 4;
+  end:
+  for: o, pulled;
+    b= starts[o["label"]];
+    for: r, o["relocs"];
+      kind= r[0];
+      at= b + r[1];
+      if: kind == 1;
+        want= BASE + b + r[2];
+        set_int: code, at, want * 2 + 1, 8;
+      elif: kind == 2;
+        set_int: code, at, BASE + b + r[2], 8;
+      elif: kind == 3;
+        g= o["globals"][r[2]];
+        if: slots[g] == none;
+          slots[g]= count;
+          count= count + 1;
+        end:
+        set_int: code, at, 8 * slots[g], 4;
+      elif: kind == 4;
+        to= where_is[r[3]];
+        set_int: code, at, to - at - 4, 4;
+      end:
+    end:
+  end:
+  return: [code, count]
+end:

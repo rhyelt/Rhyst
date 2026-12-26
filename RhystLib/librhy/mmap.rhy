@@ -1,0 +1,12 @@
+// librhy: pages straight from the kernel. Linux x86_64 only. //
+u: bytes
+
+define: mmp, n;
+  r= sys: 9, 0, n, 3, 34, -1, 0;
+  return: r
+end:
+
+define: ump, p, n;
+  r= sys: 11, p, n;
+  return: r
+end:

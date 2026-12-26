@@ -1,0 +1,16 @@
+// storage: use: storage. Each gives a fail value if it cannot be done.
+// read: path; write: path, text (replaces); append: path, text; lines: path -> list; exists: path; remove: path
+// create_file: path (never replaces); delete_file: path; read_bytes: path; write_bytes: path, b; make_executable: path
+// list_folder: path -> sorted names; create_folder: path (with parents); delete_folder: path, [true to delete contents]
+
+nat: read_bytes, 317, 1, 1
+nat: write_bytes, 318, 2, 2
+nat: append, 182, 2, 2
+nat: exists, 183, 1, 1
+nat: lines, 185, 1, 1
+nat: create_file, 186, 1, 1
+nat: create_folder, 187, 1, 1
+nat: delete_file, 184, 1, 1
+nat: delete_folder, 188, 1, 2
+nat: list_folder, 189, 1, 1
+nat: make_executable, 190, 1, 1

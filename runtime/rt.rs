@@ -8,6 +8,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::arch::{asm, global_asm};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 
+#[cfg(gui)]
 mod gui;
 #[cfg(windows)]
 mod win;
@@ -20,6 +21,15 @@ unsafe fn sys(n: usize, a: usize, b: usize, c: usize, d: usize, e: usize, f: usi
          in("r10") d, in("r8") e, in("r9") f, out("rcx") _, out("r11") _);
     r
 }
+// Memory with its pages already in place, which costs less than faulting them in one at a time.
+#[cfg(not(windows))]
+unsafe fn mmap_now(len: usize) -> usize {
+    let p = sys(9, 0, len, 3, 0x22 | 0x8000, usize::MAX, 0);
+    if p < 0 { die("out of memory") }
+    p as usize
+}
+#[cfg(windows)]
+unsafe fn mmap_now(len: usize) -> usize { mmap(len) }
 unsafe fn mmap(len: usize) -> usize {
     let p = sys(9, 0, len, 3, 0x22, usize::MAX, 0);
     if p < 0 { die("out of memory") }
@@ -151,7 +161,7 @@ pub struct Ctx {
     speculating: usize,
     // Small objects live in 256 KB chunks of equal slots, sorted by address. Big ones are mapped on their own.
     chunks: Vec<(usize, usize)>, big: Vec<usize>,
-    free: [Vec<usize>; 8], since: usize, threshold: usize,
+    free: [Vec<usize>; 8], dirty: [Vec<usize>; 8], bump: [usize; 8], bump_end: [usize; 8], since: usize, threshold: usize,
 }
 const CHUNK: usize = 1 << 18;
 fn is_int(v: V) -> bool { v & 1 == 1 }
@@ -165,7 +175,7 @@ unsafe fn setw(v: V, i: usize, x: u64) { *(v as *mut u64).add(2 + i) = x }
 impl Ctx {
     unsafe fn new(globals: *mut V, n: usize, top: usize, limit: usize) -> Ctx {
         Ctx { rt: rt as usize, globals, loc: 0, limit, bail: 0, top, nglobals: n, speculating: 0,
-              chunks: Vec::new(), big: Vec::new(), free: Default::default(), since: 0, threshold: 32 << 20 }
+              chunks: Vec::new(), big: Vec::new(), free: Default::default(), dirty: Default::default(), bump: [0; 8], bump_end: [0; 8], since: 0, threshold: 64 << 20 }
     }
     unsafe fn alloc(&mut self, k: u64, words: usize) -> V {
         let bytes = ((words + 2) * 8 + 15) & !15;
@@ -175,15 +185,26 @@ impl Ctx {
         let mut fresh = false;
         let p = if size <= 4096 {
             let c = size.trailing_zeros() as usize - 5;
-            if self.free[c].is_empty() {
-                let chunk = mmap(CHUNK);
-                let at = self.chunks.partition_point(|x| x.0 < chunk);
-                self.chunks.insert(at, (chunk, size));
-                // Handed out from the lowest address up.
-                let mut q = chunk + CHUNK;
-                while q > chunk { q -= size; self.free[c].push(q) }
+            // Slots in `free` are zero. Slots in `dirty` (released temporaries) are cleared when they are handed out.
+            fresh = true;
+            if let Some(q) = self.free[c].pop() { q }
+            else if let Some(q) = self.dirty[c].pop() {
+                memset(q as *mut u8, 0, size);
+                *(q as *mut u64) = k;
+                *(q as *mut u64).add(1) = size as u64;
+                return q as V;
+            } else {
+                if self.bump[c] == self.bump_end[c] {
+                    let chunk = mmap_now(CHUNK);
+                    let at = self.chunks.partition_point(|x| x.0 < chunk);
+                    self.chunks.insert(at, (chunk, size));
+                    self.bump[c] = chunk;
+                    self.bump_end[c] = chunk + CHUNK;
+                }
+                let q = self.bump[c];
+                self.bump[c] = q + size;
+                q
             }
-            self.free[c].pop().unwrap()
         } else {
             let p = mmap(size);
             self.big.push(p);
@@ -203,7 +224,7 @@ impl Ctx {
         let size = *(v as *const usize).add(1);
         if size > 4096 { return }
         *(v as *mut u64) = FREED;
-        self.free[size.trailing_zeros() as usize - 5].push(v as usize);
+        self.dirty[size.trailing_zeros() as usize - 5].push(v as usize);
         self.since = self.since.saturating_sub(size);
     }
     #[inline(never)]
@@ -256,6 +277,9 @@ impl Ctx {
         }
         let mut live = 0;
         for f in self.free.iter_mut() { f.clear() }
+        for f in self.dirty.iter_mut() { f.clear() }
+        // Every slot not in use is now in `free`, the part of a chunk nobody has used yet included.
+        self.bump = [0; 8]; self.bump_end = [0; 8];
         for (i, &(base, size)) in self.chunks.iter().enumerate() {
             let c = size.trailing_zeros() as usize - 5;
             let n = CHUNK / size;
@@ -263,7 +287,8 @@ impl Ctx {
                 let o = base + slot * size;
                 if marks[i][slot / 64] >> (slot % 64) & 1 == 1 { live += size }
                 else {
-                    if *(o as *const u64) != 0 { *(o as *mut u64) = 0 }
+                    // A slot that held an object (or a released one) is cleared now, so every free slot is zero.
+                    if *(o as *const u64) != 0 { memset(o as *mut u8, 0, size); }
                     self.free[c].push(o);
                 }
             }
@@ -276,7 +301,7 @@ impl Ctx {
             keep
         });
         self.since = 0;
-        self.threshold = (live * 2).max(32 << 20);
+        self.threshold = (live * 2).max(64 << 20);
     }
     unsafe fn str(&mut self, s: &str) -> V {
         let v = self.alloc(STR, 1 + (s.len() + 7) / 8);
@@ -605,6 +630,19 @@ unsafe fn type_name(v: V) -> &'static str {
 }
 
 unsafe fn arith(c: &mut Ctx, op: usize, a: V, b: V) -> V {
+    // Two ints: the answer without going through decimals. Anything unusual takes the long way below.
+    if is_int(a) && is_int(b) {
+        let (x, y) = (un(a), un(b));
+        let r = match op {
+            0 => x.checked_add(y),
+            1 => x.checked_sub(y),
+            2 => x.checked_mul(y),
+            3 if y != 0 && x % y == 0 => Some(x / y),
+            4 if y != 0 => Some(x % y),
+            _ => None,
+        };
+        if let Some(r) = r { if (r as i128) >= IMIN && (r as i128) <= IMAX { return int(r) } }
+    }
     let conv = |v: V| if kind(v) == STR && op == 0 { parse_num(s(v)) } else { as_num(v) };
     let (x, y) = match (conv(a), conv(b)) {
         (Some(x), Some(y)) => (x, y),
@@ -764,6 +802,57 @@ unsafe extern "sysv64" fn task_main(t: *mut Task) -> ! {
     loop {}
 }
 static mut ARGV: usize = 0;
+#[cfg(prof)]
+static mut HITS: [u32; 1 << 18] = [0; 1 << 18];
+#[cfg(prof)]
+static mut IN_RT: u32 = 0;
+#[cfg(prof)]
+static mut OPS: [u32; 1024] = [0; 1024];
+#[cfg(prof)]
+static mut RTH: [u32; 1 << 17] = [0; 1 << 17];
+#[cfg(prof)]
+static mut PAIRS: [(u64, u32); 8192] = [(0, 0); 8192];
+#[cfg(prof)]
+static mut CODE_LEN: usize = 0;
+#[cfg(prof)]
+global_asm!(".globl prof_restore", "prof_restore:", "mov eax, 15", "syscall");
+#[cfg(prof)]
+extern "C" { fn prof_restore(); }
+#[cfg(prof)]
+unsafe extern "C" fn prof_handler(_s: i32, _i: usize, uc: usize) {
+    let rip = *((uc + 168) as *const usize);
+    if rip >= 0x10000000 && rip < 0x10000000 + CODE_LEN { HITS[(rip - 0x10000000) >> 4] += 1 } else { IN_RT += 1; if rip >= 0x200000 && rip < 0x200000 + (1 << 21) {
+        RTH[(rip - 0x200000) >> 4] += 1;
+        let rsp = *((uc + 160) as *const usize);
+        let ret = *(rsp as *const usize);
+        let key = ((rip as u64) << 32) | (ret as u64 & 0xffffffff);
+        let mut h = (key.wrapping_mul(0x9E3779B97F4A7C15) >> 51) as usize;
+        loop { let e = &mut PAIRS[h]; if e.0 == key || e.0 == 0 { e.0 = key; e.1 += 1; break } h = (h + 1) & 8191 }
+    } }
+}
+#[cfg(prof)]
+unsafe fn prof_start() {
+    // struct sigaction: handler, flags (SA_SIGINFO | SA_RESTORER | SA_RESTART), restorer, mask
+    let sa = [prof_handler as usize, 0x4 | 0x04000000 | 0x10000000, prof_restore as usize, 0usize];
+    sys(13, 27, sa.as_ptr() as usize, 0, 8, 0, 0);
+    let it = [0usize, 400, 0, 400];
+    sys(38, 2, it.as_ptr() as usize, 0, 0, 0, 0);
+}
+#[cfg(prof)]
+unsafe fn prof_dump() {
+    let it = [0usize; 4];
+    sys(38, 2, it.as_ptr() as usize, 0, 0, 0, 0);
+    let mut o = alloc::string::String::new();
+    o.push_str(&alloc::format!("runtime {}\n", IN_RT));
+    for i in 0..1024 { if OPS[i] != 0 { o.push_str(&alloc::format!("o{} {}\n", i, OPS[i])) } }
+    for e in PAIRS.iter() { if e.0 != 0 { o.push_str(&alloc::format!("p{:x} {:x} {}\n", e.0 >> 32, e.0 & 0xffffffff, e.1)) } }
+    for i in 0..RTH.len() { if RTH[i] != 0 { o.push_str(&alloc::format!("r{:x} {}\n", (i << 4) + 0x200000, RTH[i])) } }
+    for i in 0..HITS.len() { if HITS[i] != 0 { o.push_str(&alloc::format!("{:x} {}\n", i << 4, HITS[i])) } }
+    let path = b"/tmp/rhyst-prof.txt\0";
+    let fd = sys(2, path.as_ptr() as usize, 0o1101, 0o644, 0, 0, 0);
+    out(fd as usize, o.as_bytes());
+    sys(3, fd as usize, 0, 0, 0, 0, 0);
+}
 #[cfg(not(windows))]
 #[no_mangle]
 unsafe extern "C" fn start_rs(sp: usize) -> ! {
@@ -777,6 +866,8 @@ unsafe extern "C" fn start_rs(sp: usize) -> ! {
     if t[3] != 0x5453594852 { die("no Rhyst program attached to this runtime") }
     let p = sys(9, 0x10000000, t[1] as usize, 5, 0x100002, fd as usize, t[0] as usize);
     if p != 0x10000000 { die("can't map program code") }
+    #[cfg(prof)]
+    { CODE_LEN = t[1] as usize; prof_start(); }
     run_program(t[2] as usize)
 }
 /// Where this thread's stack ends, which is as far as the collector may scan.
@@ -808,6 +899,8 @@ unsafe fn run_program(n: usize) -> ! {
         let ts = [0u64, 50_000_000];
         sys(202, &SEQ as *const _ as usize, 0, seq as usize, ts.as_ptr() as usize, 0, 0);
     }
+    #[cfg(prof)]
+    prof_dump();
     sys(231, 0, 0, 0, 0, 0, 0);
     loop {}
 }
@@ -1391,6 +1484,29 @@ unsafe fn bytes_op(c: &mut Ctx, op: usize, a: &[V]) -> V {
             c.extend(b, o.get());
             b
         }
+        // hash: text or bytes gives 32 hex digits that are the same for the same content. Not secret: it only tells files apart.
+        329 => {
+            let d: &[u8] = match kind(a[0]) {
+                STR => s(a[0]).as_bytes(),
+                BYTES => raw(a[0]),
+                _ => wrong(c, a[0], format!("hash: expected text or bytes, got {}", type_name(a[0]))),
+            };
+            let (mut x, mut y) = (0xcbf29ce484222325u64 ^ d.len() as u64, 0x9E3779B97F4A7C15u64);
+            let mut words = d.chunks_exact(8);
+            for ch in &mut words {
+                let wd = u64::from_le_bytes([ch[0], ch[1], ch[2], ch[3], ch[4], ch[5], ch[6], ch[7]]);
+                x = (x.rotate_left(5) ^ wd).wrapping_mul(0x9E3779B97F4A7C15);
+                y = (y ^ wd).wrapping_mul(0xC2B2AE3D27D4EB4F); y ^= y >> 29;
+            }
+            let mut last = [0u8; 8];
+            let rest = words.remainder();
+            last[..rest.len()].copy_from_slice(rest);
+            let wd = u64::from_le_bytes(last);
+            x = (x.rotate_left(5) ^ wd).wrapping_mul(0x9E3779B97F4A7C15);
+            y = (y ^ wd).wrapping_mul(0xC2B2AE3D27D4EB4F); y ^= y >> 29;
+            let h = format!("{:016x}{:016x}", x ^ (x >> 32), y);
+            c.str(&h)
+        }
         // cut_bytes: b, length drops everything after the first `length` bytes.
         328 => {
             let b = mutable(c, want(c, a[0], BYTES, "bytes"));
@@ -1569,7 +1685,10 @@ unsafe fn http(url: &str, post: Option<(&str, &[u8])>) -> Result<(i64, Vec<u8>),
     Ok((status, body))
 }
 unsafe fn command(c: &mut Ctx, a: &[V]) -> V {
-    let args: Vec<String> = a.iter().map(|v| text(*v)).collect();
+    let mut args: Vec<String> = Vec::new();
+    for v in a {
+        if kind(*v) == LIST { args.extend(items(*v).iter().map(|x| text(*x))) } else { args.push(text(*v)) }
+    }
     if args.iter().any(|x| x.contains('\0')) { return c.fail("a command can't contain a zero character") }
     match run_process(&args, None, false) {
         Err(e) => c.fail(&e),
@@ -1676,6 +1795,8 @@ unsafe fn random() -> u64 {
 }
 
 unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -> V {
+    #[cfg(prof)]
+    { OPS[op & 1023] += 1; }
     let mut few = [0 as V; 8];
     let many: Vec<V>;
     let a: &[V] = if n <= 8 {
@@ -1710,7 +1831,11 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
             MAP => mfind(a[0], a[1]).map_or(NONE, |i| items(w(a[0], 1))[i]),
             STR => {
                 let i = want_int(c, a[1]);
-                match usize::try_from(i).ok().and_then(|i| s(a[0]).chars().nth(i)) {
+                let t = s(a[0]);
+                // Plain ASCII up to the index: the character is the byte, no walking through UTF-8.
+                let quick = usize::try_from(i).ok().filter(|&i| i < t.len() && t.as_bytes()[..=i].is_ascii());
+                if let Some(i) = quick { let ch = t.as_bytes()[i]; return c.str(core::str::from_utf8_unchecked(&[ch])) }
+                match usize::try_from(i).ok().and_then(|i| t.chars().nth(i)) {
                     Some(ch) => c.str(ch.encode_utf8(&mut [0; 4])),
                     None => c.err(&format!("index {} is outside the text", i)),
                 }
@@ -1954,12 +2079,37 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         190 => make_executable(c, a[0]),
         150 => code_of(c, a[0]),
         151 => char_of(c, a[0]),
-        310..=319 | 326..=328 => bytes_op(c, op, &a),
+        310..=319 | 326..=329 => bytes_op(c, op, &a),
+        #[cfg(gui)]
         400..=459 => gui::op(c, op, &a),
+        #[cfg(not(gui))]
+        400..=459 => c.fail("the window functions are not in this runtime: add  u: gui  to the program"),
         320..=325 => bits_op(c, op, &a),
         244 => command(c, &a),
         245 => { let p = self_path(); c.str(&p) }
         246 => launch(c, &a),
+        // win: dll, name, values... calls a function of a Windows library.
+        332 => {
+            #[cfg(windows)]
+            {
+                let mut v = [0usize; 8];
+                for i in 0..8 { if i + 2 < a.len() { v[i] = un(a[i + 2]) as usize } }
+                match win::call(&text(a[0]), &text(a[1]), v) {
+                    Some(r) => int(r as i64),
+                    None => c.err(&format!("win: there is no {} in {}", text(a[1]), text(a[0]))),
+                }
+            }
+            #[cfg(not(windows))]
+            c.err("win: calls Windows libraries, and this program is not for Windows")
+        }
+        // winctl: function address, ignore. Runs the function when Ctrl+C arrives (none: clears it).
+        333 => {
+            #[cfg(windows)]
+            win::on_ctrl(if a[0] == NONE { 0 } else { un(a[0]) as usize }, c.globals as usize, c.nglobals, a[1] == TRUE);
+            #[cfg(not(windows))]
+            c.err("winctl: calls Windows, and this program is not for Windows");
+            NONE
+        }
         300 => request(c, &a, false),
         301 => request(c, &a, true),
         185 => {
@@ -2014,7 +2164,7 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
             if let Some(p) = a.first() { out(1, text(*p).as_bytes()) }
             match read_line() { Some(t) => c.str(&t), None => NONE }
         }
-        243 => { sys(231, want_int(c, a[0]) as usize, 0, 0, 0, 0, 0); NONE }
+        243 => { #[cfg(prof)] prof_dump(); sys(231, want_int(c, a[0]) as usize, 0, 0, 0, 0, 0); NONE }
         // ---- console ----
         280 | 281 => {
             let mut o = String::new();

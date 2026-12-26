@@ -1,0 +1,40 @@
+// console: use: console
+// p (print): a, b, ... -> prints all values joined with nothing between them, then a new line
+// pu (put): a, b, ... -> same without the new line
+// er (error): a, b, ... -> same to stderr, with a new line
+// in (input): prompt -> a line typed by the person, or none at the end
+// rule: [text] -> a full-width line
+// secret: [prompt] -> typed text that is not shown
+// confirm: prompt -> true or false
+// color: name, text -> text in a color: red green yellow blue magenta cyan white gray, and bright_ forms
+// background: name, text -> text on a colored background
+// rgb: r, g, b, text and background_rgb: r, g, b, text -> any color, 0 to 255
+// style: name, text -> bold dim italic underline blink reverse strike
+// clear: cursor: row, col; hide_cursor; show_cursor; title: text; beep; width; height; terminal
+
+nat: print, 100, 0, 255
+nat: input, 242, 0, 1
+nat: put, 280, 0, 255
+nat: error, 281, 0, 255
+nat: color, 282, 2, 2
+nat: background, 283, 2, 2
+nat: rgb, 284, 4, 4
+nat: background_rgb, 285, 4, 4
+nat: style, 286, 2, 2
+nat: clear, 287, 0, 0
+nat: cursor, 288, 2, 2
+nat: hide_cursor, 289, 0, 0
+nat: show_cursor, 290, 0, 0
+nat: title, 291, 1, 1
+nat: beep, 292, 0, 0
+nat: width, 293, 0, 0
+nat: height, 294, 0, 0
+nat: terminal, 295, 0, 0
+nat: secret, 296, 0, 1
+nat: confirm, 297, 1, 1
+nat: rule, 298, 0, 1
+
+alias: p, print
+alias: pu, put
+alias: in, input
+alias: er, error

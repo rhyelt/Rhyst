@@ -1,0 +1,54 @@
+// librhy: character tests. They take a character code (65 is "A") and give true or false. //
+define: isd, c;
+  return: c >= 48 and c <= 57
+end:
+
+define: isu, c;
+  return: c >= 65 and c <= 90
+end:
+
+define: isl, c;
+  return: c >= 97 and c <= 122
+end:
+
+define: isa, c;
+  u= isu: c;
+  l= isl: c;
+  return: u or l
+end:
+
+define: isn, c;
+  a= isa: c;
+  d= isd: c;
+  return: a or d
+end:
+
+define: iss, c;
+  return: c == 32 or c >= 9 and c <= 13
+end:
+
+define: isp, c;
+  return: c >= 33 and c <= 47 or c >= 58 and c <= 64 or c >= 91 and c <= 96 or c >= 123 and c <= 126
+end:
+
+define: isx, c;
+  return: c >= 48 and c <= 57 or c >= 65 and c <= 70 or c >= 97 and c <= 102
+end:
+
+define: isc, c;
+  return: c >= 0 and c <= 31 or c == 127
+end:
+
+define: tup, c;
+  if: c >= 97 and c <= 122;
+    return: c - 32;
+  end:
+  return: c
+end:
+
+define: tlo, c;
+  if: c >= 65 and c <= 90;
+    return: c + 32;
+  end:
+  return: c
+end:

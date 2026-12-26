@@ -1,0 +1,7 @@
+// text: code. The names and how to use them are in text.rhh. //
+@ repeat, s, n;
+out= "";
+## i, 1..n;
+  out= out & s;
+~
+^ out

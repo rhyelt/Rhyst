@@ -1,0 +1,5 @@
+// json: use: json
+// to_json: x -> text; parse_json: text -> value or a fail value
+
+nat: to_json, 260, 1, 1
+nat: parse_json, 261, 1, 1

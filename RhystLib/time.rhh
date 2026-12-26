@@ -1,0 +1,9 @@
+// time: use: time
+// now -> seconds since 1970; ck (clock) -> milliseconds, for timing; zz (sleep): ms
+
+nat: now, 200, 0, 0
+nat: clock, 201, 0, 0
+nat: sleep, 202, 1, 1
+
+alias: ck, clock
+alias: zz, sleep

@@ -1,0 +1,174 @@
+// librhy: memory. Addresses are plain ints. The heap is made of byte buffers kept alive here, so it works on Linux and Windows. //
+u: bytes
+CHUNKS= []
+HEAP= 0
+HEAP_END= 0
+FREE= 0
+
+define: dvd, a, b;
+  r= a % b;
+  q= a - r;
+  return: q / b
+end:
+
+define: mal, n;
+  r= n % 16;
+  if: r != 0;
+    n= n + 16 - r;
+  end:
+  if: n < 16;
+    n= 16;
+  end:
+  prev= 0;
+  b= FREE;
+  while: b != 0;
+    size= peek: b, 8;
+    next= peek: b + 8, 8;
+    if: size >= n;
+      if: prev == 0;
+        global FREE= next;
+      else;
+        poke: prev + 8, 8, next;
+      end:
+      return: b + 16;
+    end:
+    prev= b;
+    b= next;
+  end:
+  need= n + 16;
+  if: HEAP + need > HEAP_END;
+    chunk= 1048576;
+    if: need > chunk;
+      chunk= need + 4096 - need % 4096;
+    end:
+    buf= bytes: chunk;
+    push: CHUNKS, buf;
+    got= addr: buf;
+    global HEAP= got;
+    global HEAP_END= got + chunk;
+  end:
+  b= HEAP;
+  poke: b, 8, n;
+  global HEAP= HEAP + need;
+  return: b + 16
+end:
+
+define: fre, p;
+  if: p == 0;
+    return: none;
+  end:
+  b= p - 16;
+  poke: b + 8, 8, FREE;
+  global FREE= b;
+  return: none
+end:
+
+define: mcp, d, s, n;
+  i= 0;
+  while: i + 4 <= n;
+    v= peek: s + i, 4;
+    poke: d + i, 4, v;
+    i= i + 4;
+  end:
+  while: i < n;
+    v= peek: s + i, 1;
+    poke: d + i, 1, v;
+    i= i + 1;
+  end:
+  return: d
+end:
+
+define: mmv, d, s, n;
+  if: d <= s or d >= s + n;
+    mcp: d, s, n;
+    return: d;
+  end:
+  i= n;
+  while: i > 0;
+    i= i - 1;
+    v= peek: s + i, 1;
+    poke: d + i, 1, v;
+  end:
+  return: d
+end:
+
+define: mst, p, c, n;
+  c= c % 256;
+  fill= c * 16843009;
+  i= 0;
+  while: i + 4 <= n;
+    poke: p + i, 4, fill;
+    i= i + 4;
+  end:
+  while: i < n;
+    poke: p + i, 1, c;
+    i= i + 1;
+  end:
+  return: p
+end:
+
+define: mcm, a, b, n;
+  i= 0;
+  while: i < n;
+    x= peek: a + i, 1;
+    y= peek: b + i, 1;
+    if: x != y;
+      return: x - y;
+    end:
+    i= i + 1;
+  end:
+  return: 0
+end:
+
+define: mch, p, c, n;
+  c= c % 256;
+  i= 0;
+  while: i < n;
+    x= peek: p + i, 1;
+    if: x == c;
+      return: p + i;
+    end:
+    i= i + 1;
+  end:
+  return: 0
+end:
+
+define: rea, p, n;
+  if: p == 0;
+    q= mal: n;
+    return: q;
+  end:
+  old= peek: p - 16, 8;
+  if: n <= old;
+    return: p;
+  end:
+  q= mal: n;
+  if: q == 0;
+    return: 0;
+  end:
+  mcp: q, p, old;
+  fre: p;
+  return: q
+end:
+
+define: cal, n, m;
+  total= n * m;
+  p= mal: total;
+  if: p != 0;
+    mst: p, 0, total;
+  end:
+  return: p
+end:
+
+// The address of the data of some bytes, and bytes copied out of an address. //
+define: adr, b;
+  a= addr: b;
+  return: a
+end:
+
+define: bfr, p, n;
+  b= bytes: n;
+  a= addr: b;
+  mcp: a, p, n;
+  return: b
+end:

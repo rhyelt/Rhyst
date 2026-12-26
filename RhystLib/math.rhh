@@ -1,0 +1,16 @@
+// math: use: math
+// ab (abs): n -> absolute value
+// mn (min): a, b -> smaller
+// mx (max): a, b -> larger
+// fl (floor): n -> int, ce (ceil): n -> int, ro (round): n -> int
+// sq (sqrt): n -> decimal
+// pw (pow): a, b -> a to the power b
+// sign: n -> -1, 0 or 1
+// clamp: n, low, high -> n kept between low and high
+// gcd: a, b -> greatest common divisor
+
+nat: floor, 123, 1, 1
+nat: ceil, 124, 1, 1
+nat: round, 125, 1, 1
+nat: sqrt, 126, 1, 1
+nat: pow, 127, 2, 2

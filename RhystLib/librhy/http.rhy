@@ -1,0 +1,166 @@
+// librhy: http. https needs TLS, which librhy does not have: hget says so instead of sending anything. //
+u: bytes, text, list
+u: librhy
+
+// Finds "\r\n\r\n" in bytes. Gives the index where it starts, or -1. //
+define: hend, b;
+  n= len: b;
+  i= 0;
+  while: i + 3 < n;
+    if: b[i] == 13 and b[i + 1] == 10 and b[i + 2] == 13 and b[i + 3] == 10;
+      return: i;
+    end:
+    i= i + 1;
+  end:
+  return: -1
+end:
+
+// Reads everything until the other side closes. //
+define: hall, fd;
+  all= bytes: 0;
+  while: true;
+    part= rcv: fd, 65536;
+    if: part == none;
+      break;
+    end:
+    n= len: part;
+    if: n == 0;
+      break;
+    end:
+    add_bytes: all, part;
+  end:
+  return: all
+end:
+
+// Puts the pieces of a chunked body together. //
+define: hchunks, b;
+  out= bytes: 0;
+  at= 0;
+  n= len: b;
+  while: at < n;
+    line_end= at;
+    while: line_end + 1 < n and b[line_end] != 13;
+      line_end= line_end + 1;
+    end:
+    head= slice_bytes: b, at, line_end;
+    size_text= text_of: head;
+    size_text= trim: size_text;
+    semi= contains: size_text, ";";
+    if: semi;
+      pieces= split: size_text, ";";
+      size_text= pieces[0];
+    end:
+    cs= t2c: size_text;
+    size= stl: cs, 16;
+    fre: cs;
+    if: size == 0;
+      break;
+    end:
+    start= line_end + 2;
+    part= slice_bytes: b, start, start + size;
+    add_bytes: out, part;
+    at= start + size + 2;
+  end:
+  return: out
+end:
+
+// Sends one request over http and gives {status, headers, body, bytes}. method is "GET" or "POST"; body may be none. //
+define: hreq, method, url, body, ctype;
+  rest= url;
+  if: starts: url, "https://";
+    fail: "https needs TLS, which librhy does not have yet";
+  end:
+  if: starts: url, "http://";
+    size= len: url;
+    rest= slice: url, 7, size;
+  end:
+  slash= contains: rest, "/";
+  hostport= rest;
+  path= "/";
+  if: slash;
+    parts= split: rest, "/";
+    hostport= parts[0];
+    cut= len: hostport;
+    total= len: rest;
+    path= slice: rest, cut, total;
+  end:
+  port= 80;
+  host= hostport;
+  colon= contains: hostport, ":";
+  if: colon;
+    hp= split: hostport, ":";
+    host= hp[0];
+    port= number: hp[1];
+  end:
+  ip= dns: host;
+  if: ip == none;
+    fail: "can't find " & host;
+  end:
+  fd= sok: 1;
+  tmo: fd, 20;
+  r= con: fd, ip, port;
+  if: r < 0;
+    cls: fd;
+    fail: "can't connect to " & host;
+  end:
+  req= method & " " & path & " HTTP/1.1\r\nHost: " & host & "\r\nConnection: close\r\nUser-Agent: librhy\r\nAccept: */*\r\n";
+  if: body != none;
+    bsize= len: body;
+    req= req & "Content-Type: " & ctype & "\r\nContent-Length: " & bsize & "\r\n";
+  end:
+  req= req & "\r\n";
+  if: body != none;
+    req= req & body;
+  end:
+  wrt: fd, req;
+  all= hall: fd;
+  cls: fd;
+  at= hend: all;
+  if: at < 0;
+    fail: "the reply from " & host & " has no end of headers";
+  end:
+  head_bytes= slice_bytes: all, 0, at;
+  head= text_of: head_bytes;
+  total= len: all;
+  payload= slice_bytes: all, at + 4, total;
+  lines= split: head, "\r\n";
+  status_line= split: lines[0], " ";
+  status= number: status_line[1];
+  headers= {};
+  first= true;
+  for: line, lines;
+    if: first;
+      first= false;
+      continue;
+    end:
+    c= contains: line, ":";
+    if: c;
+      kv= split: line, ":";
+      key= trim: kv[0];
+      key= lower: key;
+      kv_size= len: kv[0];
+      line_size= len: line;
+      value= slice: line, kv_size + 1, line_size;
+      headers[key]= trim: value;
+    end:
+  end:
+  te= headers["transfer-encoding"];
+  if: te != none;
+    chunked= contains: te, "chunked";
+    if: chunked;
+      payload= hchunks: payload;
+    end:
+  end:
+  text_body= text_of: payload;
+  return: {status: status, headers: headers, body: text_body, bytes: payload}
+end:
+
+define: hget, url;
+  r= hreq: "GET", url, none, "";
+  return: r
+end:
+
+define: hpo, url, body, ctype;
+  r= hreq: "POST", url, body, ctype;
+  return: r
+end:

@@ -1,0 +1,135 @@
+// librhy: dates. A date is [year, month, day, hour, minute, second, weekday (0 is Sunday), day of the year]. //
+u: text, list
+u: librhy
+DAYS= ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+MONTHS= ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+STARTS= [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+
+// gmtime: seconds since 1970 (0 or more) to a date. //
+define: gmt, secs;
+  if: secs < 0;
+    fail: "gmt: the time is before 1970";
+  end:
+  days= dvd: secs, 86400;
+  rest= secs - days * 86400;
+  hour= dvd: rest, 3600;
+  minute= dvd: rest - hour * 3600, 60;
+  second= rest - hour * 3600 - minute * 60;
+  w= days + 4;
+  wday= w % 7;
+  z= days + 719468;
+  era= dvd: z, 146097;
+  doe= z - era * 146097;
+  a= dvd: doe, 1460;
+  b= dvd: doe, 36524;
+  c= dvd: doe, 146096;
+  yoe= dvd: doe - a + b - c, 365;
+  y= yoe + era * 400;
+  q1= dvd: yoe, 4;
+  q2= dvd: yoe, 100;
+  doy= doe - 365 * yoe - q1 + q2;
+  mp= dvd: 5 * doy + 2, 153;
+  t= 153 * mp + 2;
+  dd= dvd: t, 5;
+  d= doy - dd + 1;
+  m= mp + 3;
+  if: mp >= 10;
+    m= mp - 9;
+  end:
+  if: m <= 2;
+    y= y + 1;
+  end:
+  leap= y % 4 == 0 and y % 100 != 0 or y % 400 == 0;
+  yday= STARTS[m - 1] + d;
+  if: leap and m > 2;
+    yday= yday + 1;
+  end:
+  return: [y, m, d, hour, minute, second, wday, yday]
+end:
+
+// mktime: a date (the first six numbers) back to seconds since 1970. //
+define: mkt, date;
+  y= date[0];
+  m= date[1];
+  d= date[2];
+  if: m <= 2;
+    y= y - 1;
+  end:
+  era= dvd: y, 400;
+  yoe= y - era * 400;
+  mp= m + 9;
+  if: m > 2;
+    mp= m - 3;
+  end:
+  t= 153 * mp + 2;
+  dd= dvd: t, 5;
+  doy= dd + d - 1;
+  q1= dvd: yoe, 4;
+  q2= dvd: yoe, 100;
+  doe= yoe * 365 + q1 - q2 + doy;
+  days= era * 146097 + doe - 719468;
+  return: days * 86400 + date[3] * 3600 + date[4] * 60 + date[5]
+end:
+
+define: pd, n, width;
+  t= text: n;
+  size= len: t;
+  while: size < width;
+    t= "0" & t;
+    size= size + 1;
+  end:
+  return: t
+end:
+
+// strftime: %Y %y %m %d %e %H %M %S %j %a %A %b %B %%. //
+define: fmt, pattern, date;
+  out= "";
+  n= len: pattern;
+  i= 0;
+  while: i < n;
+    ch= pattern[i];
+    i= i + 1;
+    if: ch != "%" or i >= n;
+      out= out & ch;
+      continue;
+    end:
+    c= pattern[i];
+    i= i + 1;
+    piece= c;
+    if: c == "Y";
+      piece= text: date[0];
+    elif: c == "y";
+      piece= pd: date[0] % 100, 2;
+    elif: c == "m";
+      piece= pd: date[1], 2;
+    elif: c == "d";
+      piece= pd: date[2], 2;
+    elif: c == "e";
+      piece= text: date[2];
+    elif: c == "H";
+      piece= pd: date[3], 2;
+    elif: c == "M";
+      piece= pd: date[4], 2;
+    elif: c == "S";
+      piece= pd: date[5], 2;
+    elif: c == "j";
+      piece= pd: date[7], 3;
+    elif: c == "A";
+      piece= DAYS[date[6]];
+    elif: c == "a";
+      full= DAYS[date[6]];
+      piece= slice: full, 0, 3;
+    elif: c == "B";
+      piece= MONTHS[date[1] - 1];
+    elif: c == "b";
+      full= MONTHS[date[1] - 1];
+      piece= slice: full, 0, 3;
+    elif: c == "%";
+      piece= "%";
+    else;
+      piece= "%" & c;
+    end:
+    out= out & piece;
+  end:
+  return: out
+end:

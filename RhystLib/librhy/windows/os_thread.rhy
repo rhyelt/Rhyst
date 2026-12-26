@@ -1,0 +1,24 @@
+// librhy for Windows: the part of threads that talks to the operating system (WaitOnAddress). //
+u: bytes
+u: librhy-windows
+
+define: tid;
+  r= win: "kernel32", "GetCurrentThreadId";
+  v= lo32: r;
+  return: v
+end:
+
+// Sleeps while the number at p is still the same as expect. //
+define: fwt, p, expect;
+  b= bytes: 8;
+  a= addr: b;
+  poke: a, 4, expect;
+  win: "api-ms-win-core-synch-l1-2-0", "WaitOnAddress", p, a, 4, 4294967295;
+  return: 0
+end:
+
+// Wakes the threads that sleep on the number at p. //
+define: fwk, p;
+  win: "api-ms-win-core-synch-l1-2-0", "WakeByAddressAll", p;
+  return: 0
+end:

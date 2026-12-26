@@ -1,0 +1,6 @@
+// file: older file functions: append exists remove lines. Prefer storage.
+
+nat: append, 182, 2, 2
+nat: exists, 183, 1, 1
+nat: remove, 184, 1, 1
+nat: lines, 185, 1, 1

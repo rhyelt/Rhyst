@@ -44,6 +44,56 @@ extern "system" {
     fn CreateProcessW(app: *const u16, line: *mut u16, psec: *mut c_void, tsec: *mut c_void, inherit: i32, flags: u32,
                       env: *mut c_void, dir: *const u16, startup: *const usize, info: *mut usize) -> i32;
     fn GetExitCodeProcess(h: H, code: *mut u32) -> i32;
+    fn LoadLibraryA(name: *const u8) -> usize;
+    fn GetProcAddress(module: usize, name: *const u8) -> usize;
+    fn SetConsoleCtrlHandler(f: usize, add: i32) -> i32;
+}
+
+static mut FOUND: Option<BTreeMap<String, usize>> = None;
+/// Calls a function of a Windows library by name, with up to 8 values (win: dll, name, ...). Gives rax as it is.
+pub unsafe fn call(dll: &str, name: &str, a: [usize; 8]) -> Option<usize> {
+    let key = alloc::format!("{dll}\0{name}");
+    lock();
+    let known = (*core::ptr::addr_of_mut!(FOUND)).get_or_insert_with(BTreeMap::new).get(&key).copied();
+    unlock();
+    let f = match known {
+        Some(f) => f,
+        None => {
+            let d = alloc::format!("{dll}\0");
+            let n = alloc::format!("{name}\0");
+            let m = LoadLibraryA(d.as_ptr());
+            if m == 0 { return None }
+            let f = GetProcAddress(m, n.as_ptr());
+            if f == 0 { return None }
+            lock();
+            (*core::ptr::addr_of_mut!(FOUND)).get_or_insert_with(BTreeMap::new).insert(key, f);
+            unlock();
+            f
+        }
+    };
+    let f: unsafe extern "system" fn(usize, usize, usize, usize, usize, usize, usize, usize) -> usize = core::mem::transmute(f);
+    Some(f(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]))
+}
+
+// A Rhyst function that runs when Ctrl+C or a close arrives: (code address, globals, number of globals).
+static mut CTRL: [usize; 3] = [0; 3];
+unsafe extern "system" fn ctrl_event(kind: u32) -> i32 {
+    if CTRL[0] == 0 { return 0 }
+    let sig: i64 = if kind <= 1 { 2 } else { 15 };
+    let mut args = alloc::vec![0u8];
+    args.extend_from_slice(&(((sig << 1) | 1) as u64).to_le_bytes());
+    let t = alloc::boxed::Box::into_raw(alloc::boxed::Box::new(Task { code: CTRL[0], globals: CTRL[1], nglobals: CTRL[2], args, n: 1, stack: 0 }));
+    lock(); LIVE += 1; unlock();
+    TASKS.fetch_add(1, SeqCst);
+    unsafe extern "sysv64" fn go(t: usize) { task_main(t as *mut Task) }
+    spawn(go, t as usize, 0);
+    1
+}
+/// Sets (code != 0) or clears the Rhyst function for Ctrl+C. `ignore` makes Ctrl+C do nothing.
+pub unsafe fn on_ctrl(code: usize, globals: usize, nglobals: usize, ignore: bool) {
+    CTRL = [code, globals, nglobals];
+    SetConsoleCtrlHandler(0, ignore as i32);
+    SetConsoleCtrlHandler(ctrl_event as usize, (code != 0) as i32);
 }
 #[link(name = "winhttp", kind = "raw-dylib")]
 extern "system" {

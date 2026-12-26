@@ -1,0 +1,188 @@
+// librhy: the part of net that talks to the operating system (Linux: system calls). //
+u: bytes, text, list, system
+u: librhy
+
+// socket: kind 1 is a stream (TCP), 2 is datagrams (UDP). Gives the descriptor. //
+define: sok, kind;
+  r= sys: 41, 2, kind, 0;
+  return: r
+end:
+
+define: con, fd, ip, port;
+  sa= sad: ip, port;
+  a= addr: sa;
+  r= sys: 42, fd, a, 16;
+  return: r
+end:
+
+define: bnd, fd, ip, port;
+  sa= sad: ip, port;
+  a= addr: sa;
+  r= sys: 49, fd, a, 16;
+  return: r
+end:
+
+define: lis, fd, backlog;
+  r= sys: 50, fd, backlog;
+  return: r
+end:
+
+define: acp, fd;
+  r= sys: 43, fd, 0, 0;
+  return: r
+end:
+
+define: sht, fd, how;
+  r= sys: 48, fd, how;
+  return: r
+end:
+
+// setsockopt with a number as the value. //
+define: sso, fd, level, opt, value;
+  b= bytes: 4;
+  set_int: b, 0, value, 4;
+  a= addr: b;
+  r= sys: 54, fd, level, opt, a, 4;
+  return: r
+end:
+
+// Waits for at most some seconds for data when reading. //
+define: tmo, fd, secs;
+  b= bytes: 16;
+  set_int: b, 0, secs, 8;
+  a= addr: b;
+  r= sys: 54, fd, 1, 20, a, 16;
+  return: r
+end:
+
+// Asks the nameserver in /etc/resolv.conf for the address of a name (UDP, record type A). Gives the address or none. //
+define: dsq, name;
+  conf= rma: "/etc/resolv.conf";
+  kind= type: conf;
+  server= none;
+  if: kind == "text";
+    lines= split: conf, "\n";
+    for: line, lines;
+      hit= starts: line, "nameserver";
+      if: hit and server == none;
+        words= split: line, " ";
+        count= len: words;
+        if: count >= 2;
+          w= trim: words[1];
+          server= ip4: w;
+        end:
+      end:
+    end:
+  end:
+  if: server == none;
+    server= ip4: "127.0.0.53";
+  end:
+  q= bytes: 0;
+  add_bytes: q, [18, 52, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+  labels= split: name, ".";
+  for: label, labels;
+    size= len: label;
+    add_bytes: q, size;
+    add_bytes: q, label;
+  end:
+  add_bytes: q, [0, 0, 1, 0, 1];
+  fd= sok: 2;
+  tmo: fd, 3;
+  sa= sad: server, 53;
+  qa= addr: q;
+  ql= len: q;
+  sa_a= addr: sa;
+  sent= sys: 44, fd, qa, ql, 0, sa_a, 16;
+  if: sent < 0;
+    cls: fd;
+    return: none;
+  end:
+  reply= bytes: 512;
+  ra= addr: reply;
+  got= sys: 45, fd, ra, 512, 0, 0, 0;
+  cls: fd;
+  if: got < 12;
+    return: none;
+  end:
+  answers= be16: reply, 6;
+  at= 12;
+  // Skip the question: its name, then type and class. //
+  while: at < got;
+    c= reply[at];
+    if: c == 0;
+      at= at + 1;
+      break;
+    end:
+    if: c >= 192;
+      at= at + 2;
+      break;
+    end:
+    at= at + c + 1;
+  end:
+  at= at + 4;
+  i= 0;
+  while: i < answers and at < got;
+    // The name of the answer: labels, or a pointer of two bytes. //
+    while: at < got;
+      c= reply[at];
+      if: c == 0;
+        at= at + 1;
+        break;
+      end:
+      if: c >= 192;
+        at= at + 2;
+        break;
+      end:
+      at= at + c + 1;
+    end:
+    rtype= be16: reply, at;
+    rlen= be16: reply, at + 8;
+    at= at + 10;
+    if: rtype == 1 and rlen == 4;
+      ip= reply[at] * 16777216 + reply[at + 1] * 65536 + reply[at + 2] * 256 + reply[at + 3];
+      return: ip;
+    end:
+    at= at + rlen;
+    i= i + 1;
+  end:
+  return: none
+end:
+
+// The address of a name: "a.b.c.d" itself, a name in /etc/hosts, or what the nameserver says. Gives none if it can not. //
+define: dns, name;
+  direct= ip4: name;
+  if: direct != none;
+    return: direct;
+  end:
+  hosts= rma: "/etc/hosts";
+  kind= type: hosts;
+  if: kind == "text";
+    lines= split: hosts, "\n";
+    for: line, lines;
+      words= split: line, " ";
+      kept= [];
+      for: w, words;
+        w= trim: w;
+        if: w != "";
+          push: kept, w;
+        end:
+      end:
+      count= len: kept;
+      if: count >= 2;
+        comment= starts: kept[0], "#";
+        ip= ip4: kept[0];
+        if: not comment and ip != none;
+          i= 1;
+          while: i < count;
+            if: kept[i] == name;
+              return: ip;
+            end:
+            i= i + 1;
+          end:
+        end:
+      end:
+    end:
+  end:
+  found= dsq: name;
+  return: found
+end:

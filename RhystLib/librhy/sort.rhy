@@ -1,0 +1,74 @@
+// librhy: qsort and bsearch over raw memory. The compare function comes from fnp: and takes two addresses. //
+u: bytes
+u: librhy
+
+define: sfx, base, size, cmp, root, n;
+  while: true;
+    child= 2 * root + 1;
+    if: child >= n;
+      break;
+    end:
+    if: child + 1 < n;
+      a= base + child * size;
+      b= a + size;
+      r= callp:; cmp, a, b |;
+      if: r < 0;
+        child= child + 1;
+      end:
+    end:
+    a= base + root * size;
+    b= base + child * size;
+    r= callp:; cmp, a, b |;
+    if: r >= 0;
+      break;
+    end:
+    tmp= mal: size;
+    mcp: tmp, a, size;
+    mcp: a, b, size;
+    mcp: b, tmp, size;
+    fre: tmp;
+    root= child;
+  end:
+  return: none
+end:
+
+// qsort: n items of size bytes at base, put in order by cmp (which gives below 0, 0 or above 0). //
+define: qso, base, n, size, cmp;
+  i= dvd: n, 2;
+  while: i > 0;
+    i= i - 1;
+    sfx: base, size, cmp, i, n;
+  end:
+  last= n;
+  tmp= mal: size;
+  while: last > 1;
+    last= last - 1;
+    a= base + last * size;
+    mcp: tmp, base, size;
+    mcp: base, a, size;
+    mcp: a, tmp, size;
+    sfx: base, size, cmp, 0, last;
+  end:
+  fre: tmp;
+  return: none
+end:
+
+// bsearch: the address of the item equal to key in items that are in order, or 0. //
+define: bsr, key, base, n, size, cmp;
+  lo= 0;
+  hi= n;
+  while: lo < hi;
+    mid= dvd: lo + hi, 2;
+    at= base + mid * size;
+    r= callp:; cmp, key, at |;
+    if: r == 0;
+      return: at;
+    end:
+    if: r < 0;
+      hi= mid;
+    else;
+      lo= mid + 1;
+    end:
+  end:
+  return: 0
+end:

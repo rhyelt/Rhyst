@@ -1,0 +1,20 @@
+// librhy: the part of threads that talks to the operating system (Linux: futex). //
+u: bytes
+u: librhy
+
+define: tid;
+  r= sys: 186;
+  return: r
+end:
+
+// Sleeps while the number at p is still the same as expect. //
+define: fwt, p, expect;
+  sys: 202, p, 128, expect, 0, 0, 0;
+  return: 0
+end:
+
+// Wakes the threads that sleep on the number at p. //
+define: fwk, p;
+  sys: 202, p, 129, 1, 0, 0, 0;
+  return: 0
+end:

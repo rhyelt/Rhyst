@@ -1,0 +1,240 @@
+// librhy: math with decimals (libm). Answers have 12 places. Inputs must keep results under 4 million. //
+u: math
+PI= 3.141592653590
+HALF_PI= 1.570796326795
+LN2= 0.693147180560
+LN10= 2.302585092994
+TINY= 0.0000000000001
+
+// Rounds a decimal to 12 places so that long calculations do not overflow. //
+define: rd, x;
+  t= x * 1000000000000;
+  t= floor: t;
+  return: t / 1000000000000
+end:
+
+define: pii;
+  return: PI
+end:
+
+// An angle brought into -pi to pi. //
+define: turn, x;
+  two= 2 * PI;
+  turns= floor: x / two;
+  x= rd: x - turns * two;
+  if: x > PI;
+    x= x - two;
+  end:
+  return: x
+end:
+
+define: sni, x;
+  x= turn: x;
+  x2= rd: x * x;
+  term= x;
+  sum= x;
+  k= 1;
+  while: k < 30;
+    a= 2 * k;
+    b= a + 1;
+    d= a * b;
+    t= term * x2;
+    t= t / d;
+    term= rd: 0 - t;
+    sum= sum + term;
+    if: term < TINY and term > 0 - TINY;
+      break;
+    end:
+    k= k + 1;
+  end:
+  result= rd: sum;
+  return: result
+end:
+
+define: csn, x;
+  x= turn: x;
+  x2= rd: x * x;
+  term= 1;
+  sum= 1;
+  k= 1;
+  while: k < 30;
+    a= 2 * k - 1;
+    b= 2 * k;
+    d= a * b;
+    t= term * x2;
+    t= t / d;
+    term= rd: 0 - t;
+    sum= sum + term;
+    if: term < TINY and term > 0 - TINY;
+      break;
+    end:
+    k= k + 1;
+  end:
+  result= rd: sum;
+  return: result
+end:
+
+define: tnn, x;
+  s= sni: x;
+  c= csn: x;
+  r= s / c;
+  result= rd: r;
+  return: result
+end:
+
+// arctangent: -pi/2 to pi/2. //
+define: atn, x;
+  if: x < 0;
+    r= atn: 0 - x;
+    return: 0 - r;
+  end:
+  if: x > 1;
+    inv= 1 / x;
+    inv= rd: inv;
+    r= atn: inv;
+    return: HALF_PI - r;
+  end:
+  // Halve the angle twice: atan(x) = 2 atan(x / (1 + sqrt(1 + x * x))). //
+  i= 0;
+  while: i < 2;
+    q= 1 + x * x;
+    root= sqrt: q;
+    root= rd: root;
+    den= 1 + root;
+    x= x / den;
+    x= rd: x;
+    i= i + 1;
+  end:
+  x2= rd: x * x;
+  pw= x;
+  sum= x;
+  k= 1;
+  while: k < 40;
+    pw= rd: 0 - pw * x2;
+    d= 2 * k + 1;
+    t= pw / d;
+    sum= sum + rd: t;
+    if: pw < TINY and pw > 0 - TINY;
+      break;
+    end:
+    k= k + 1;
+  end:
+  result= rd: sum * 4;
+  return: result
+end:
+
+// atan2: the angle of the point (x, y), -pi to pi. //
+define: at2, y, x;
+  if: x > 0;
+    r= y / x;
+    r= rd: r;
+    a= atn: r;
+    return: a;
+  end:
+  if: x < 0;
+    r= y / x;
+    r= rd: r;
+    a= atn: r;
+    if: y >= 0;
+      return: a + PI;
+    end:
+    return: a - PI;
+  end:
+  if: y > 0;
+    return: HALF_PI;
+  end:
+  if: y < 0;
+    return: 0 - HALF_PI;
+  end:
+  return: 0
+end:
+
+define: exo, x;
+  k= x / LN2;
+  k= round: k;
+  r= rd: x - k * LN2;
+  term= 1;
+  sum= 1;
+  n= 1;
+  while: n < 40;
+    t= term * r;
+    t= t / n;
+    term= rd: t;
+    sum= sum + term;
+    if: term < TINY and term > 0 - TINY;
+      break;
+    end:
+    n= n + 1;
+  end:
+  while: k > 0;
+    sum= sum * 2;
+    k= k - 1;
+  end:
+  while: k < 0;
+    sum= rd: sum / 2;
+    k= k + 1;
+  end:
+  result= rd: sum;
+  return: result
+end:
+
+// natural logarithm, of a number above 0. //
+define: lgn, x;
+  if: x <= 0;
+    fail: "lgn: the number must be above 0";
+  end:
+  k= 0;
+  while: x > 1.5;
+    x= x / 2;
+    k= k + 1;
+  end:
+  while: x < 0.75;
+    x= x * 2;
+    k= k - 1;
+  end:
+  up= x - 1;
+  down= x + 1;
+  y= up / down;
+  y= rd: y;
+  y2= rd: y * y;
+  pw= y;
+  sum= y;
+  n= 1;
+  while: n < 60;
+    pw= rd: pw * y2;
+    d= 2 * n + 1;
+    t= pw / d;
+    sum= sum + rd: t;
+    if: pw < TINY and pw > 0 - TINY;
+      break;
+    end:
+    n= n + 1;
+  end:
+  result= rd: sum * 2 + k * LN2;
+  return: result
+end:
+
+define: lgt, x;
+  l= lgn: x;
+  r= l / LN10;
+  result= rd: r;
+  return: result
+end:
+
+define: hyp, x, y;
+  q= x * x + y * y;
+  r= sqrt: q;
+  result= rd: r;
+  return: result
+end:
+
+// fmod: the rest of x divided by y, with the sign of x. //
+define: fmd, x, y;
+  q= x / y;
+  whole= floor: q;
+  if: q < 0 and whole != q;
+    whole= whole + 1;
+  end:
+  result= rd: x - y * whole;
+  return: result
+end:

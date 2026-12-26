@@ -1,0 +1,7 @@
+// list: code. The names and how to use them are in list.rhh. //
+@ sum, items;
+total= 0;
+## x, items;
+  total= total + x;
+~
+^ total

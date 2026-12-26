@@ -1,3 +1,7 @@
 /target
 /add
 /build
+/RhystLib/runtime
+/RhystLib/librhy.rha
+/RhystLib/librhy-windows.rha
+/dist

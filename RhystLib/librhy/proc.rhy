@@ -1,0 +1,13 @@
+// librhy: processes, time of day, sleeping. //
+u: bytes, text, list, system
+u: librhy
+
+// Runs a program (a list: the name, then its arguments) and waits. Gives its exit code. //
+define: run, cmd;
+  r= run_program: cmd;
+  kind= type: r;
+  if: kind != "int";
+    return: 127;
+  end:
+  return: r
+end:

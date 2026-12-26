@@ -1,7 +1,7 @@
 // Builds the syntax tree. Expressions are [kind, ...] and statements are [kind, line, ...]. //
 use: text.rhl
 use: list.rhl
-use: lexer.rhl
+use: ./lexer.rhy
 
 TK= []
 I= 0

@@ -1,0 +1,138 @@
+// librhy for Windows: processes, time and sleeping. There is no fork on Windows, so fok, exv, wtp and dp2 do not exist here: use run or shl. //
+u: bytes, text, list, system
+u: librhy-windows
+
+define: pid;
+  r= win: "kernel32", "GetCurrentProcessId";
+  v= lo32: r;
+  return: v
+end:
+
+define: ppd;
+  return: 0
+end:
+
+define: uid;
+  return: 0
+end:
+
+define: gid;
+  return: 0
+end:
+
+// kill: signal 0 asks if the process is there; any other signal ends it. //
+define: kil, p, sig;
+  access= 1;
+  if: sig == 0;
+    access= 4096;
+  end:
+  h= win: "kernel32", "OpenProcess", access, 0, p;
+  if: h == 0;
+    return: -3;
+  end:
+  r= 0;
+  if: sig != 0;
+    t= win: "kernel32", "TerminateProcess", h, 1;
+    ok= lo32: t;
+    if: ok == 0;
+      r= -1;
+    end:
+  end:
+  win: "kernel32", "CloseHandle", h;
+  return: r
+end:
+
+// Sleeps for some milliseconds. //
+define: slp, ms;
+  win: "kernel32", "Sleep", ms;
+  return: 0
+end:
+
+// pipe: gives [read end, write end]. //
+define: pip;
+  b= bytes: 16;
+  a= addr: b;
+  r= win: "kernel32", "CreatePipe", a, a + 8, 0, 0;
+  ok= lo32: r;
+  if: ok == 0;
+    e= werr: |;
+    return: e;
+  end:
+  rd= peek: a, 8;
+  wr= peek: a + 8, 8;
+  return: [rd, wr]
+end:
+
+define: dup, fd;
+  me= win: "kernel32", "GetCurrentProcess";
+  h= hnd: fd;
+  out= bytes: 8;
+  a= addr: out;
+  r= win: "kernel32", "DuplicateHandle", me, h, me, a, 0, 0, 2;
+  ok= lo32: r;
+  if: ok == 0;
+    e= werr: |;
+    return: e;
+  end:
+  v= peek: a, 8;
+  return: v
+end:
+
+// The program as a full name: it is looked for in each folder of PATH, as it is and with .exe. Gives none if it is not there. //
+define: whc, name;
+  slashed= contains: name, "/";
+  back= contains: name, "\\";
+  if: slashed or back;
+    return: name;
+  end:
+  path= gen: "PATH";
+  if: path == none;
+    return: none;
+  end:
+  dirs= split: path, ";";
+  for: d, dirs;
+    if: d != "";
+      full= d & "\\" & name;
+      ok= acc: full, 1;
+      if: ok == 0;
+        return: full;
+      end:
+      exe= full & ".exe";
+      ok= acc: exe, 1;
+      if: ok == 0;
+        return: exe;
+      end:
+    end:
+  end:
+  return: none
+end:
+
+// system: runs a line with cmd. //
+define: shl, line;
+  r= run: ["cmd", "/c", line];
+  return: r
+end:
+
+// Seconds since 1970. //
+define: tim;
+  b= bytes: 8;
+  a= addr: b;
+  win: "kernel32", "GetSystemTimeAsFileTime", a;
+  t= peek: a, 8;
+  ticks= dvd: t, 10000000;
+  return: ticks - 11644473600
+end:
+
+// A clock that only goes forward, in milliseconds. //
+define: clk;
+  b= bytes: 16;
+  a= addr: b;
+  win: "kernel32", "QueryPerformanceCounter", a;
+  win: "kernel32", "QueryPerformanceFrequency", a + 8;
+  count= peek: a, 8;
+  freq= peek: a + 8, 8;
+  secs= dvd: count, freq;
+  rest= count - secs * freq;
+  ms= dvd: rest * 1000, freq;
+  return: secs * 1000 + ms
+end:

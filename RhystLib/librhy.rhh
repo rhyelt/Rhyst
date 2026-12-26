@@ -1,0 +1,174 @@
+// librhy: what libc has, written in Rhyst, with short names. It works on Linux and on Windows: a Windows program is linked with librhy-windows.rha, which calls kernel32 and ws2_32 directly (nothing is emulated). Windows has no fork, so fok, exv, wtp, dp2 and alm are Linux only there; signals are Ctrl+C (2) and close (15). Use: u: librhy. Its code is in librhy.rha and only what you call is linked in. //
+// Addresses are plain ints. Text is Rhyst text. A file is a descriptor number: 0 in, 1 out, 2 errors. Negative results are kernel errors (-2 is no such file). //
+// memory: mal n (malloc), fre p, cal n, m (calloc), rea p, n (realloc), mcp d, s, n (memcpy), mmv d, s, n (memmove), mst p, c, n (memset), mcm a, b, n (memcmp), mch p, c, n (memchr), mmp n (mmap), ump p, n, adr bytes (address of data), bfr p, n (bytes copied from an address), dvd a, b (whole-number division) //
+// C strings at an address: sln p (strlen), scp d, s, snc d, s, n, scm a, b, snm a, b, n, sct d, s, sch p, c (strchr), src p, c (strrchr), ssr h, n (strstr), ssp s, set (strspn), scs s, set (strcspn), sdp s (strdup), stk s, delim (strtok), c2t p (to Rhyst text), t2c text (to a malloc string), cbf text (bytes ending in 0) //
+// characters (codes): isd isu isl isa isn iss isp isx isc, tup c (toupper), tlo c //
+// numbers: ato p (atoi), stl p, base (strtol), ita n, base (itoa, to text), srd seed, rnd (rand), rng lo, hi, isq n (integer square root), ipw a, b, fac n, bye code (exit), abo (abort), gen name (getenv, or none) //
+// files and screen: opn path, mode (fopen "r" "w" "a" "r+" "w+" "a+": gives a descriptor), cls fd, rdb fd, n (bytes), wrb fd, bytes, wrt fd, text, pts text (puts), pte text (to errors), gch fd (fgetc, -1 at the end), pch fd, c, gts fd (fgets: a line, none at the end), lsk fd, off, whence (lseek), ftl fd (ftell), fsz path, rma path (the whole file as text), wra path, text, rmv path (remove), rnm from, to, mkd path, mode, rmd path, chd path, acc path, mode (access), cwd (getcwd) //
+// printf: spf fmt, list (sprintf, gives text), pnt fmt, list (printf), fpf fd, fmt, list. Formats: %d %i %u %x %X %o %b %c %s %% with a width and the flags - and 0. Example: pnt: "%05d %s\n", [42, "hi"] //
+// processes: pid ppd uid gid, fok (fork), exv path, args, env (execve), wtp p (wait: gives [pid, exit code]), kil p, sig, run list (run a program and wait: gives its exit code), shl line (system), whc name (find a program in PATH), pip (gives [read, write]), dup fd, dp2 old, new //
+// time: tim (time), clk (milliseconds that only go forward), slp ms (sleep), gmt secs (gmtime: [year, month, day, hour, minute, second, weekday, day of year]), mkt date (mktime), fmt pattern, date (strftime: %Y %y %m %d %e %H %M %S %j %a %A %b %B %%) //
+// network (IPv4): ip4 "1.2.3.4" (to a number, or none), ipt n (to text), dns name (address of a name, or none), sok kind (socket: 1 TCP, 2 UDP), con fd, ip, port, bnd, lis fd, backlog, acp fd (accept), snd fd, bytes, rcv fd, n, sht fd, how, sso fd, level, opt, value, tmo fd, secs (receive timeout) //
+// http: hget url gives {status, headers, body, bytes}; hpo url, body, content type (POST) gives the same. Plain http only: an https address gives a fail value that says TLS is missing. //
+// math with decimals (libm), about 10 correct digits, results under 4 million: sni x (sin), csn (cos), tnn (tan), atn (atan), at2 y, x (atan2), exo (exp), lgn (log), lgt (log10), hyp x, y, fmd x, y (fmod), pii (pi). sqrt, pow, floor and ceil are in math. //
+// qsort and bsearch over raw memory: qso base, n, size, cmp (cmp is fnp: of a function that takes two addresses and gives below 0, 0 or above 0), bsr key, base, n, size, cmp (the address found, or 0) //
+// signals: sgi sig (ignore), sgd sig (back to the default), alm secs (alarm), pau (pause), kil p, sig, sgh sig, fn (run a Rhyst function on a signal: fn is fnp: of a function that only sets a flag with poke). //
+// threads: make them with spawn:. tid (gettid), mxn (a lock), mxl m (lock), mxt m (try), mxu m (unlock), aad p, n (atomic add), smn n (semaphore), smw s (wait), smp s (post). The data lives in raw memory (mal), which every thread sees. //
+// not in librhy: https (it needs TLS). //
+
+ext: aad, 2
+ext: abo, 0
+ext: acc, 2
+ext: acp, 1
+ext: adr, 1
+ext: alm, 1
+ext: at2, 2
+ext: atn, 1
+ext: ato, 1
+ext: be16, 2
+ext: bfr, 2
+ext: bnd, 3
+ext: bsr, 5
+ext: bye, 1
+ext: c2t, 1
+ext: cal, 2
+ext: cbf, 1
+ext: chd, 1
+ext: clk, 0
+ext: cls, 1
+ext: con, 3
+ext: csn, 1
+ext: cwd, 0
+ext: dns, 1
+ext: dp2, 2
+ext: dsq, 1
+ext: dup, 1
+ext: dvd, 2
+ext: exo, 1
+ext: exv, 3
+ext: fac, 1
+ext: fmd, 2
+ext: fmt, 2
+ext: fok, 0
+ext: fpf, 3
+ext: fre, 1
+ext: fsz, 1
+ext: ftl, 1
+ext: fwk, 1
+ext: fwt, 2
+ext: gch, 1
+ext: gen, 1
+ext: gid, 0
+ext: gmt, 1
+ext: gts, 1
+ext: hall, 1
+ext: hchunks, 1
+ext: hend, 1
+ext: hget, 1
+ext: hpo, 3
+ext: hreq, 4
+ext: hyp, 2
+ext: ip4, 1
+ext: ipt, 1
+ext: ipw, 2
+ext: isa, 1
+ext: isc, 1
+ext: isd, 1
+ext: isl, 1
+ext: isn, 1
+ext: isp, 1
+ext: isq, 1
+ext: iss, 1
+ext: isu, 1
+ext: isx, 1
+ext: ita, 2
+ext: kil, 2
+ext: lgn, 1
+ext: lgt, 1
+ext: lis, 2
+ext: lsk, 3
+ext: mal, 1
+ext: mch, 3
+ext: mcm, 3
+ext: mcp, 3
+ext: mkd, 2
+ext: mkt, 1
+ext: mmp, 1
+ext: mmv, 3
+ext: mst, 3
+ext: mxl, 1
+ext: mxn, 0
+ext: mxt, 1
+ext: mxu, 1
+ext: opn, 2
+ext: pau, 0
+ext: pch, 2
+ext: pd, 2
+ext: pid, 0
+ext: pii, 0
+ext: pip, 0
+ext: pnt, 2
+ext: ppd, 0
+ext: pte, 1
+ext: pts, 1
+ext: qso, 4
+ext: rcv, 2
+ext: rd, 1
+ext: rdb, 2
+ext: rea, 2
+ext: rma, 1
+ext: rmd, 1
+ext: rmv, 1
+ext: rnd, 0
+ext: rng, 2
+ext: rnm, 2
+ext: run, 1
+ext: sad, 2
+ext: sch, 2
+ext: scm, 2
+ext: scp, 2
+ext: scs, 2
+ext: sct, 2
+ext: sdp, 1
+ext: sfx, 5
+ext: sgd, 1
+ext: sgh, 2
+ext: sgi, 1
+ext: sgput, 2
+ext: sgset, 2
+ext: shl, 1
+ext: sht, 2
+ext: sln, 1
+ext: slp, 1
+ext: smn, 1
+ext: smp, 1
+ext: smw, 1
+ext: snc, 3
+ext: snd, 2
+ext: sni, 1
+ext: snm, 3
+ext: sok, 1
+ext: spf, 2
+ext: src, 2
+ext: srd, 1
+ext: sso, 4
+ext: ssp, 2
+ext: ssr, 2
+ext: stk, 2
+ext: stl, 2
+ext: t2c, 1
+ext: tid, 0
+ext: tim, 0
+ext: tlo, 1
+ext: tmo, 2
+ext: tnn, 1
+ext: tup, 1
+ext: turn, 1
+ext: uid, 0
+ext: ump, 2
+ext: whc, 1
+ext: wra, 2
+ext: wrb, 2
+ext: wrt, 2
+ext: wtp, 1
+lnk: librhy

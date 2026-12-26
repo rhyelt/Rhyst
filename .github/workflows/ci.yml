@@ -5,11 +5,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build the compiler from the seed (stage1, stage2, then a fixed point check)
-        run: scripts/build.sh
-      - run: cargo test --release
       - run: rustup target add x86_64-pc-windows-msvc
-      - run: scripts/build-windows.sh
+      - name: Build the compiler from the seed (stage1, stage2, then a fixed point check), and the Windows one
+        run: sh build.sh
+      - run: cargo test --release
       - uses: actions/upload-artifact@v4
         with:
           name: rhyst-linux

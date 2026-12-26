@@ -1,0 +1,5 @@
+// http: use: http
+// get: url -> r.status r.body; post: url, body, [content type] -> same. Lists, maps and records are sent as JSON.
+
+nat: get, 300, 1, 1
+nat: post, 301, 2, 3

@@ -1,0 +1,226 @@
+// librhy: C strings in raw memory (bytes ending in 0), and the way between them and Rhyst text. //
+u: bytes, text
+u: librhy
+
+define: sln, p;
+  n= 0;
+  while: true;
+    c= peek: p + n, 1;
+    if: c == 0;
+      break;
+    end:
+    n= n + 1;
+  end:
+  return: n
+end:
+
+define: scp, d, s;
+  n= sln: s;
+  mcp: d, s, n + 1;
+  return: d
+end:
+
+define: snc, d, s, n;
+  i= 0;
+  while: i < n;
+    c= peek: s + i, 1;
+    poke: d + i, 1, c;
+    if: c == 0;
+      i= i + 1;
+      while: i < n;
+        poke: d + i, 1, 0;
+        i= i + 1;
+      end:
+      return: d;
+    end:
+    i= i + 1;
+  end:
+  return: d
+end:
+
+define: scm, a, b;
+  i= 0;
+  while: true;
+    x= peek: a + i, 1;
+    y= peek: b + i, 1;
+    if: x != y;
+      return: x - y;
+    end:
+    if: x == 0;
+      return: 0;
+    end:
+    i= i + 1;
+  end:
+  return: 0
+end:
+
+define: snm, a, b, n;
+  i= 0;
+  while: i < n;
+    x= peek: a + i, 1;
+    y= peek: b + i, 1;
+    if: x != y;
+      return: x - y;
+    end:
+    if: x == 0;
+      return: 0;
+    end:
+    i= i + 1;
+  end:
+  return: 0
+end:
+
+define: sct, d, s;
+  n= sln: d;
+  scp: d + n, s;
+  return: d
+end:
+
+define: sch, p, c;
+  c= c % 256;
+  i= 0;
+  while: true;
+    x= peek: p + i, 1;
+    if: x == c;
+      return: p + i;
+    end:
+    if: x == 0;
+      return: 0;
+    end:
+    i= i + 1;
+  end:
+  return: 0
+end:
+
+define: src, p, c;
+  c= c % 256;
+  found= 0;
+  i= 0;
+  while: true;
+    x= peek: p + i, 1;
+    if: x == c;
+      found= p + i;
+    end:
+    if: x == 0;
+      break;
+    end:
+    i= i + 1;
+  end:
+  return: found
+end:
+
+define: ssr, h, n;
+  m= sln: n;
+  if: m == 0;
+    return: h;
+  end:
+  i= 0;
+  while: true;
+    x= peek: h + i, 1;
+    if: x == 0;
+      return: 0;
+    end:
+    same= snm: h + i, n, m;
+    if: same == 0;
+      return: h + i;
+    end:
+    i= i + 1;
+  end:
+  return: 0
+end:
+
+define: ssp, s, set;
+  i= 0;
+  while: true;
+    x= peek: s + i, 1;
+    if: x == 0;
+      break;
+    end:
+    hit= sch: set, x;
+    if: hit == 0 or x == 0;
+      break;
+    end:
+    i= i + 1;
+  end:
+  return: i
+end:
+
+define: scs, s, set;
+  i= 0;
+  while: true;
+    x= peek: s + i, 1;
+    if: x == 0;
+      break;
+    end:
+    hit= sch: set, x;
+    if: hit != 0;
+      break;
+    end:
+    i= i + 1;
+  end:
+  return: i
+end:
+
+define: sdp, s;
+  n= sln: s;
+  p= mal: n + 1;
+  if: p != 0;
+    mcp: p, s, n + 1;
+  end:
+  return: p
+end:
+
+STOK= 0
+
+// strtok: the first call gives the string, the next ones give 0. //
+define: stk, s, delim;
+  if: s == 0;
+    s= STOK;
+  end:
+  if: s == 0;
+    return: 0;
+  end:
+  skip= ssp: s, delim;
+  s= s + skip;
+  x= peek: s, 1;
+  if: x == 0;
+    global STOK= 0;
+    return: 0;
+  end:
+  span= scs: s, delim;
+  end_at= s + span;
+  y= peek: end_at, 1;
+  if: y == 0;
+    global STOK= 0;
+  else;
+    poke: end_at, 1, 0;
+    global STOK= end_at + 1;
+  end:
+  return: s
+end:
+
+// A C string's bytes as Rhyst text. //
+define: c2t, p;
+  n= sln: p;
+  b= bfr: p, n;
+  t= text_of: b;
+  return: t
+end:
+
+// Rhyst text as bytes ending in 0: keep the bytes alive while the address is used. //
+define: cbf, t;
+  b= bytes: 0;
+  add_bytes: b, t;
+  add_bytes: b, 0;
+  return: b
+end:
+
+// Rhyst text copied to malloc memory as a C string. //
+define: t2c, t;
+  b= cbf: t;
+  n= len: b;
+  p= mal: n;
+  a= addr: b;
+  mcp: p, a, n;
+  return: p
+end:

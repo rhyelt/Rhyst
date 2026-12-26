@@ -5,5 +5,8 @@
 set -e
 cd "$(dirname "$0")/.."
 sh scripts/build-runtime.sh windows
-RHYST_RUNTIME=build/runtime-windows.exe build/rhyst build bootstrap/rhyst.rhy -o build/rhyst.exe
+mkdir -p RhystLib/runtime
+cp build/runtime-windows.exe RhystLib/runtime/exe64
+cp build/runtime-windows-core.exe RhystLib/runtime/exe64-core
+RHYST_RUNTIME=build/runtime-windows-core.exe build/rhyst build bootstrap/rhyst.rhy -o build/rhyst.exe
 echo "built build/rhyst.exe"

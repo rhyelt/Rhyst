@@ -1,0 +1,5 @@
+// random: use: random
+// random: from, to -> int, both ends included; pick: list -> one item
+
+nat: random, 220, 2, 2
+nat: pick, 221, 1, 1

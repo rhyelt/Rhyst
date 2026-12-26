@@ -1,0 +1,16 @@
+// librhy for Windows: pages straight from the system (VirtualAlloc). //
+u: bytes
+u: librhy-windows
+
+define: mmp, n;
+  r= win: "kernel32", "VirtualAlloc", 0, n, 12288, 4;
+  if: r == 0;
+    return: -12;
+  end:
+  return: r
+end:
+
+define: ump, p, n;
+  r= win: "kernel32", "VirtualFree", p, 0, 32768;
+  return: 0
+end:

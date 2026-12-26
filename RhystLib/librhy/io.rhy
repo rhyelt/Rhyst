@@ -1,0 +1,171 @@
+// librhy: files, descriptors and printf. A file is a number (a descriptor): 0 is input, 1 is output, 2 is errors. //
+u: bytes, text, list
+u: librhy
+SCRATCH= 0
+
+define: wrt, fd, t;
+  b= bytes: 0;
+  add_bytes: b, t;
+  r= wrb: fd, b;
+  return: r
+end:
+
+define: pts, t;
+  r= wrt: 1, t & "\n";
+  return: r
+end:
+
+define: pte, t;
+  r= wrt: 2, t & "\n";
+  return: r
+end:
+
+// fgets: a line without its end of line, or none at the end of the file. //
+define: gts, fd;
+  b= bytes: 0;
+  got= false;
+  while: true;
+    c= gch: fd;
+    if: c < 0;
+      break;
+    end:
+    got= true;
+    if: c == 10;
+      break;
+    end:
+    add_bytes: b, c;
+  end:
+  if: not got;
+    return: none;
+  end:
+  t= text_of: b;
+  return: t
+end:
+
+// The whole file as text, or as bytes if it is not text. //
+define: rma, path;
+  fd= opn: path, "r";
+  if: fd < 0;
+    why= "can't read " & path;
+    fail: why;
+  end:
+  all= bytes: 0;
+  while: true;
+    part= rdb: fd, 65536;
+    n= len: part;
+    if: n == 0;
+      break;
+    end:
+    add_bytes: all, part;
+  end:
+  cls: fd;
+  t= text_of: all;
+  return: t
+end:
+
+define: wra, path, t;
+  fd= opn: path, "w";
+  if: fd < 0;
+    return: fd;
+  end:
+  r= wrt: fd, t;
+  cls: fd;
+  return: r
+end:
+
+// sprintf: %d %i %u %x %X %o %c %s %% with - and 0 flags and a width. The values are a list. //
+define: spf, fmt, args;
+  out= "";
+  i= 0;
+  n= len: fmt;
+  k= 0;
+  while: i < n;
+    ch= fmt[i];
+    i= i + 1;
+    if: ch != "%";
+      out= out & ch;
+      continue;
+    end:
+    left= false;
+    zero= false;
+    while: i < n;
+      f= fmt[i];
+      if: f == "-";
+        left= true;
+      elif: f == "0";
+        zero= true;
+      else;
+        break;
+      end:
+      i= i + 1;
+    end:
+    width= 0;
+    while: i < n;
+      f= fmt[i];
+      dig= code_of: f;
+      if: dig >= 48 and dig <= 57;
+        width= width * 10 + dig - 48;
+        i= i + 1;
+      else;
+        break;
+      end:
+    end:
+    conv= fmt[i];
+    i= i + 1;
+    piece= "";
+    if: conv == "%";
+      piece= "%";
+    else;
+      v= args[k];
+      k= k + 1;
+      if: conv == "d" or conv == "i" or conv == "u";
+        piece= ita: v, 10;
+      elif: conv == "x";
+        piece= ita: v, 16;
+      elif: conv == "X";
+        low= ita: v, 16;
+        piece= upper: low;
+      elif: conv == "o";
+        piece= ita: v, 8;
+      elif: conv == "b";
+        piece= ita: v, 2;
+      elif: conv == "c";
+        piece= char_of: v;
+      else;
+        piece= text: v;
+      end:
+    end:
+    size= len: piece;
+    while: size < width;
+      if: left;
+        piece= piece & " ";
+      elif: zero and conv != "s";
+        neg= starts: piece, "-";
+        if: neg;
+          rest= slice: piece, 1, size;
+          piece= "-0" & rest;
+        else;
+          piece= "0" & piece;
+        end:
+      else;
+        piece= " " & piece;
+      end:
+      size= size + 1;
+    end:
+    out= out & piece;
+  end:
+  return: out
+end:
+
+define: fpf, fd, fmt, args;
+  t= spf: fmt, args;
+  r= wrt: fd, t;
+  return: r
+end:
+
+// printf to the screen. Gives the number of bytes written. //
+define: pnt, fmt, args;
+  t= spf: fmt, args;
+  r= wrt: 1, t;
+  return: r
+end:

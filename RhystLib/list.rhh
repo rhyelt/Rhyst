@@ -1,0 +1,24 @@
+// list: use: list
+// so (sort): list -> sorted in place, gives the list
+// rv (reverse): list -> reversed in place, gives the list
+// rg (range): from, to -> list of ints, both ends included
+// pp (pop): list -> removes and gives the last item
+// ks (keys): map -> list of keys
+// vs (values): map -> list of values
+// has: list or map or text, x -> true or false
+// sum: list -> total of the items
+
+nat: sort, 160, 1, 1
+nat: reverse, 161, 1, 1
+nat: range, 162, 2, 2
+nat: pop, 163, 1, 1
+nat: keys, 164, 1, 1
+nat: values, 165, 1, 1
+nat: has, 146, 2, 2
+
+alias: so, sort
+alias: rv, reverse
+alias: rg, range
+alias: pp, pop
+alias: ks, keys
+alias: vs, values

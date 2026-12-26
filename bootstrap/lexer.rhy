@@ -3,6 +3,10 @@ use: text.rhl
 use: system.rhl
 use: console.rhl
 
+// Short spellings. Words that start a statement (or follow a name= ) may be written short. //
+SHORT= {mt: "match", st: "struct", en: "enum", u: "use", t: "try", x: "fail", sp: "spawn", q: "requires"}
+BARE= {bk: "break", ct: "continue"}
+
 FILE= ""
 FLINES= []
 OFFSET= 0
@@ -25,6 +29,7 @@ end:
 // What each byte starts: 1 new line, 2 blank, 3 slash, 4 quote, 5 digit, 6 word (letters, _ and anything past ASCII). //
 CLASS= []
 OPS= []
+SIGILS= []
 DIGITS= "0123456789"
 WORDS= "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_"
 
@@ -51,6 +56,17 @@ define: build_tables;
   for: c, chars;
     OPS[c]= char_of: c;
   end:
+  global SIGILS= [];
+  for: c, 0 to 255;
+    push: SIGILS, none;
+  end:
+  SIGILS[64]= ["call", "define"];
+  SIGILS[94]= ["call", "return"];
+  SIGILS[63]= ["call", "if"];
+  SIGILS[35]= ["call", "while"];
+  SIGILS[36]= ["word", "global"];
+  SIGILS[126]= ["call", "end"];
+  SIGILS[33]= ["word", "not"];
   return: none
 end:
 
@@ -145,6 +161,18 @@ define: lex, src;
       i= j;
       if: x == 58;
         i= j + 1;
+        short= SHORT[w];
+        if: short != none;
+          m= len: out;
+          at_start= m == 0;
+          if: m > 0;
+            pk= out[m - 1];
+            at_start= pk[0] == "newline" or pk[0] == "assign" or pk[0] == "op" and pk[1] == ";";
+          end:
+          if: at_start;
+            w= short;
+          end:
+        end:
         if: w == "use";
           start= i;
           while: true;
@@ -175,6 +203,10 @@ define: lex, src;
         i= j + 1;
         push: out, ["assign", w, line + OFFSET];
       else;
+        bare= BARE[w];
+        if: bare != none;
+          w= bare;
+        end:
         push: out, ["word", w, line + OFFSET];
       end:
     elif: k == 2;
@@ -229,6 +261,42 @@ define: lex, src;
       next= 0;
       if: i + 1 < n;
         next= b[i + 1];
+      end:
+      sigil= SIGILS[c];
+      if: c == 33 and next == 61;
+        sigil= none;
+      end:
+      if: c == 46 and next == 46;
+        push: out, ["word", "to", line + OFFSET];
+        i= i + 2;
+        continue;
+      end:
+      if: c == 38 and next == 38;
+        push: out, ["word", "and", line + OFFSET];
+        i= i + 2;
+        continue;
+      end:
+      if: sigil != none;
+        i= i + 1;
+        kind= sigil[0];
+        name= sigil[1];
+        if: c == 63 and next == 63;
+          name= "elif";
+          i= i + 1;
+        elif: c == 63 and next == 33;
+          kind= "word";
+          name= "else";
+          i= i + 1;
+        elif: c == 35 and next == 35;
+          name= "for";
+          i= i + 1;
+        end:
+        if: kind == "call" and i < n and b[i] == 59 and name != "end";
+          kind= "nest";
+          i= i + 1;
+        end:
+        push: out, [kind, name, line + OFFSET];
+        continue;
       end:
       two= false;
       if: next == 61;

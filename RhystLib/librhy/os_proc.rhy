@@ -1,0 +1,149 @@
+// librhy: the part of processes that talks to the operating system (Linux: system calls, fork). //
+u: bytes, text, list, system
+u: librhy
+
+define: pid;
+  r= sys: 39;
+  return: r
+end:
+
+define: ppd;
+  r= sys: 110;
+  return: r
+end:
+
+define: uid;
+  r= sys: 102;
+  return: r
+end:
+
+define: gid;
+  r= sys: 104;
+  return: r
+end:
+
+// fork: gives 0 in the new process and its number in the old one. //
+define: fok;
+  r= sys: 57;
+  return: r
+end:
+
+// execve: path, a list of arguments, a list of "NAME=value". Only comes back if it failed. //
+define: exv, path, args, env;
+  n= len: args;
+  argv= bytes: 8 * n + 8;
+  i= 0;
+  for: a, args;
+    p= t2c: a;
+    set_int: argv, 8 * i, p, 8;
+    i= i + 1;
+  end:
+  m= len: env;
+  envp= bytes: 8 * m + 8;
+  i= 0;
+  for: e, env;
+    p= t2c: e;
+    set_int: envp, 8 * i, p, 8;
+    i= i + 1;
+  end:
+  b= cbf: path;
+  pa= addr: b;
+  av= addr: argv;
+  ev= addr: envp;
+  r= sys: 59, pa, av, ev;
+  return: r
+end:
+
+// wait4: waits for a process. Gives [its number, its exit code]. //
+define: wtp, p;
+  st= bytes: 8;
+  s= addr: st;
+  r= sys: 61, p, s, 0, 0;
+  status= get_int: st, 0, 4;
+  code= dvd: status, 256;
+  code= code % 256;
+  return: [r, code]
+end:
+
+define: kil, p, sig;
+  r= sys: 62, p, sig;
+  return: r
+end:
+
+// Sleeps for some milliseconds. //
+define: slp, ms;
+  ts= bytes: 16;
+  secs= dvd: ms, 1000;
+  rest= ms - secs * 1000;
+  set_int: ts, 0, secs, 8;
+  set_int: ts, 8, rest * 1000000, 8;
+  a= addr: ts;
+  r= sys: 35, a, 0;
+  return: r
+end:
+
+define: pip;
+  b= bytes: 8;
+  a= addr: b;
+  r= sys: 22, a;
+  if: r < 0;
+    return: r;
+  end:
+  rd= get_int: b, 0, 4;
+  wr= get_int: b, 4, 4;
+  return: [rd, wr]
+end:
+
+define: dup, fd;
+  r= sys: 32, fd;
+  return: r
+end:
+
+define: dp2, old, new;
+  r= sys: 33, old, new;
+  return: r
+end:
+
+// The first folder in PATH that holds the program, as a full name, or none. //
+define: whc, name;
+  slashed= contains: name, "/";
+  if: slashed;
+    return: name;
+  end:
+  path= gen: "PATH";
+  if: path == none;
+    path= "/usr/bin:/bin";
+  end:
+  dirs= split: path, ":";
+  for: d, dirs;
+    full= d & "/" & name;
+    ok= acc: full, 1;
+    if: ok == 0;
+      return: full;
+    end:
+  end:
+  return: none
+end:
+
+// system: runs a line with /bin/sh. //
+define: shl, line;
+  r= run: ["sh", "-c", line];
+  return: r
+end:
+
+// Seconds since 1970. //
+define: tim;
+  r= sys: 201, 0;
+  return: r
+end:
+
+// A clock that only goes forward, in milliseconds. //
+define: clk;
+  b= bytes: 16;
+  a= addr: b;
+  sys: 228, 1, a;
+  s= get_int: b, 0, 8;
+  n= get_int: b, 8, 8;
+  ms= dvd: n, 1000000;
+  return: s * 1000 + ms
+end:

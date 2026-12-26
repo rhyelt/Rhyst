@@ -1,0 +1,64 @@
+// librhy: signals. A program can ignore a signal, take it back to its default, or run a Rhyst function when it arrives (sgh). //
+u: bytes
+u: librhy
+
+define: sgset, sig, how;
+  act= bytes: 32;
+  set_int: act, 0, how, 8;
+  a= addr: act;
+  r= sys: 13, sig, a, 0, 8;
+  return: r
+end:
+
+define: sgi, sig;
+  r= sgset: sig, 1;
+  return: r
+end:
+
+define: sgd, sig;
+  r= sgset: sig, 0;
+  return: r
+end:
+
+// alarm: SIGALRM after some seconds. Gives the seconds that were left of the last alarm. //
+define: alm, secs;
+  r= sys: 37, secs;
+  return: r
+end:
+
+define: pau;
+  r= sys: 34;
+  return: r
+end:
+
+HEAD= [85, 72, 137, 229, 83, 65, 84, 65, 85, 65, 86, 65, 87, 72, 131, 228, 240, 72, 141, 4, 125, 1, 0, 0, 0, 80, 72, 137, 226, 72, 184]
+TAIL= [255, 208, 72, 141, 101, 216, 65, 95, 65, 94, 65, 93, 65, 92, 91, 93, 195]
+BACK= [184, 15, 0, 0, 0, 15, 5]
+
+define: sgput, at, list;
+  for: b, list;
+    poke: at, 1, b;
+    at= at + 1;
+  end:
+  return: at
+end:
+
+// sgh: run fn when signal sig arrives. fn is  fnp: name  of a function that takes the signal number. Keep it small: set a flag with poke and return. It must not make text, lists or maps, because it can interrupt the program in the middle of doing that. //
+define: sgh, sig, fn;
+  page= sys: 9, 0, 4096, 7, 34, -1, 0;
+  if: page < 0 and page > -4096;
+    return: page;
+  end:
+  at= sgput: page, HEAD;
+  poke: at, 8, fn;
+  at= sgput: at + 8, TAIL;
+  back= page + 128;
+  sgput: back, BACK;
+  act= bytes: 32;
+  a= addr: act;
+  poke: a, 8, page;
+  poke: a + 8, 8, 335544320;
+  poke: a + 16, 8, back;
+  r= sys: 13, sig, a, 0, 8;
+  return: r
+end:

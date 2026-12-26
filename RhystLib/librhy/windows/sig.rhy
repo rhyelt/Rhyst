@@ -1,0 +1,35 @@
+// librhy for Windows: signals. Windows has Ctrl+C (signal 2) and close (signal 15): sgi ignores it, sgd restores the default, sgh runs a Rhyst function. alm does not exist here. //
+u: bytes
+u: librhy-windows
+
+define: sgi, sig;
+  if: sig != 2 and sig != 15;
+    return: -22;
+  end:
+  winctl: none, true;
+  return: 0
+end:
+
+define: sgd, sig;
+  if: sig != 2 and sig != 15;
+    return: -22;
+  end:
+  winctl: none, false;
+  return: 0
+end:
+
+define: pau;
+  while: true;
+    win: "kernel32", "Sleep", 1000000;
+  end:
+  return: 0
+end:
+
+// sgh: run fn when Ctrl+C arrives (signal 2 or 15). fn is  fnp: name  of a function that takes the signal number. It runs on its own thread. //
+define: sgh, sig, fn;
+  if: sig != 2 and sig != 15;
+    return: -22;
+  end:
+  winctl: fn, false;
+  return: 0
+end:

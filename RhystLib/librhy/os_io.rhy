@@ -1,0 +1,156 @@
+// librhy: the part of io that talks to the operating system (Linux: system calls). //
+u: bytes, text, list, system
+u: librhy
+SCRATCH= 0
+
+// fopen: mode is "r" "w" "a" "r+" "w+" "a+". Gives the descriptor, or a negative number. //
+define: opn, path, mode;
+  flags= 0;
+  if: mode == "w";
+    flags= 577;
+  elif: mode == "a";
+    flags= 1089;
+  elif: mode == "r+";
+    flags= 2;
+  elif: mode == "w+";
+    flags= 578;
+  elif: mode == "a+";
+    flags= 1090;
+  end:
+  b= cbf: path;
+  a= addr: b;
+  fd= sys: 2, a, flags, 438;
+  return: fd
+end:
+
+define: cls, fd;
+  r= sys: 3, fd;
+  return: r
+end:
+
+// Reads up to n bytes. Gives bytes (empty at the end of the file) or none on an error. //
+define: rdb, fd, n;
+  b= bytes: n;
+  a= addr: b;
+  r= sys: 0, fd, a, n;
+  if: r < 0;
+    return: none;
+  end:
+  cut_bytes: b, r;
+  return: b
+end:
+
+define: wrb, fd, b;
+  a= addr: b;
+  n= len: b;
+  off= 0;
+  while: off < n;
+    r= sys: 1, fd, a + off, n - off;
+    if: r <= 0;
+      return: r;
+    end:
+    off= off + r;
+  end:
+  return: n
+end:
+
+// fgetc: one byte, or -1 at the end. //
+define: gch, fd;
+  if: SCRATCH == 0;
+    global SCRATCH= mal: 16;
+  end:
+  r= sys: 0, fd, SCRATCH, 1;
+  if: r <= 0;
+    return: -1;
+  end:
+  c= peek: SCRATCH, 1;
+  return: c
+end:
+
+define: pch, fd, c;
+  if: SCRATCH == 0;
+    global SCRATCH= mal: 16;
+  end:
+  poke: SCRATCH, 1, c;
+  r= sys: 1, fd, SCRATCH, 1;
+  return: r
+end:
+
+define: lsk, fd, off, whence;
+  r= sys: 8, fd, off, whence;
+  return: r
+end:
+
+define: ftl, fd;
+  r= sys: 8, fd, 0, 1;
+  return: r
+end:
+
+// The size of a file in bytes, or a negative number. //
+define: fsz, path;
+  b= cbf: path;
+  a= addr: b;
+  st= bytes: 144;
+  s= addr: st;
+  r= sys: 4, a, s;
+  if: r < 0;
+    return: r;
+  end:
+  size= peek: s + 48, 8;
+  return: size
+end:
+
+define: rmv, path;
+  b= cbf: path;
+  a= addr: b;
+  r= sys: 87, a;
+  return: r
+end:
+
+define: rnm, from, to;
+  b= cbf: from;
+  c= cbf: to;
+  a= addr: b;
+  d= addr: c;
+  r= sys: 82, a, d;
+  return: r
+end:
+
+define: mkd, path, mode;
+  b= cbf: path;
+  a= addr: b;
+  r= sys: 83, a, mode;
+  return: r
+end:
+
+define: rmd, path;
+  b= cbf: path;
+  a= addr: b;
+  r= sys: 84, a;
+  return: r
+end:
+
+define: chd, path;
+  b= cbf: path;
+  a= addr: b;
+  r= sys: 80, a;
+  return: r
+end:
+
+define: acc, path, mode;
+  b= cbf: path;
+  a= addr: b;
+  r= sys: 21, a, mode;
+  return: r
+end:
+
+define: cwd;
+  b= bytes: 4096;
+  a= addr: b;
+  r= sys: 79, a, 4096;
+  if: r < 0;
+    fail: "no folder";
+  end:
+  t= c2t: a;
+  return: t
+end:

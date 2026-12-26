@@ -1,0 +1,33 @@
+// standard: always on, no use: needed.
+// l (len): x -> number of items, bytes, or characters of text, list, map or bytes
+// a (push): list, x -> appends x to the list, gives the list
+// tx (text): x -> x as text
+// nu (number): text -> int or decimal, or a fail value
+// ty (type): x -> "int" "dec" "text" "bool" "none" "list" "map" "fail" "bytes" or a struct name
+// ch (channel): -> a new channel for tasks
+// sn (send): channel, x -> puts x in the channel
+// rc (receive): channel -> waits for a value
+// rd (read): path -> text of a file, or a fail value
+// wr (write): path, text -> replaces a file, or a fail value
+
+nat: len, 101, 1, 1
+nat: push, 102, 2, 2
+nat: text, 103, 1, 1
+nat: number, 104, 1, 1
+nat: type, 105, 1, 1
+nat: channel, 106, 0, 0
+nat: send, 107, 2, 2
+nat: receive, 108, 1, 1
+nat: read, 180, 1, 1
+nat: write, 181, 2, 2
+
+alias: l, len
+alias: a, push
+alias: tx, text
+alias: nu, number
+alias: ty, type
+alias: ch, channel
+alias: sn, send
+alias: rc, receive
+alias: rd, read
+alias: wr, write

@@ -1,0 +1,246 @@
+// librhy for Windows: files and descriptors. A descriptor is a Windows handle (0, 1 and 2 are the console). //
+u: bytes, text, list, system
+u: librhy-windows
+SCRATCH= 0
+
+// fopen: mode is "r" "w" "a" "r+" "w+" "a+". Gives the handle, or a negative number. //
+define: opn, path, mode;
+  access= 2147483648;
+  how= 3;
+  if: mode == "w";
+    access= 1073741824;
+    how= 2;
+  elif: mode == "a";
+    access= 4;
+    how= 4;
+  elif: mode == "r+";
+    access= 3221225472;
+  elif: mode == "w+";
+    access= 3221225472;
+    how= 2;
+  elif: mode == "a+";
+    access= 2147483652;
+    how= 4;
+  end:
+  w= wcs: path;
+  a= addr: w;
+  h= win: "kernel32", "CreateFileW", a, access, 7, 0, how, 128, 0;
+  if: h == -1;
+    e= werr: |;
+    return: e;
+  end:
+  return: h
+end:
+
+define: cls, fd;
+  s= win: "ws2_32", "closesocket", fd;
+  done= lo32: s;
+  if: done == 0;
+    return: 0;
+  end:
+  h= hnd: fd;
+  r= win: "kernel32", "CloseHandle", h;
+  ok= lo32: r;
+  if: ok == 0;
+    e= werr: |;
+    return: e;
+  end:
+  return: 0
+end:
+
+// Reads up to n bytes. Gives bytes (empty at the end of the file) or none on an error. //
+define: rdb, fd, n;
+  b= bytes: n;
+  a= addr: b;
+  got= bytes: 8;
+  g= addr: got;
+  h= hnd: fd;
+  r= win: "kernel32", "ReadFile", h, a, n, g, 0;
+  ok= lo32: r;
+  if: ok == 0;
+    e= werr: |;
+    // 109: the other end of a pipe closed, which is the end of the data. //
+    if: e == -109 or e == -38;
+      cut_bytes: b, 0;
+      return: b;
+    end:
+    return: none;
+  end:
+  count= peek: g, 4;
+  cut_bytes: b, count;
+  return: b
+end:
+
+define: wrb, fd, b;
+  a= addr: b;
+  n= len: b;
+  h= hnd: fd;
+  done= bytes: 8;
+  d= addr: done;
+  off= 0;
+  while: off < n;
+    r= win: "kernel32", "WriteFile", h, a + off, n - off, d, 0;
+    ok= lo32: r;
+    if: ok == 0;
+      e= werr: |;
+      return: e;
+    end:
+    k= peek: d, 4;
+    if: k == 0;
+      return: -5;
+    end:
+    off= off + k;
+  end:
+  return: n
+end:
+
+define: gch, fd;
+  if: SCRATCH == 0;
+    global SCRATCH= mal: 16;
+  end:
+  h= hnd: fd;
+  r= win: "kernel32", "ReadFile", h, SCRATCH, 1, SCRATCH + 8, 0;
+  ok= lo32: r;
+  k= peek: SCRATCH + 8, 4;
+  if: ok == 0 or k == 0;
+    return: -1;
+  end:
+  c= peek: SCRATCH, 1;
+  return: c
+end:
+
+define: pch, fd, c;
+  if: SCRATCH == 0;
+    global SCRATCH= mal: 16;
+  end:
+  poke: SCRATCH, 1, c;
+  h= hnd: fd;
+  r= win: "kernel32", "WriteFile", h, SCRATCH, 1, SCRATCH + 8, 0;
+  ok= lo32: r;
+  if: ok == 0;
+    return: -1;
+  end:
+  return: 1
+end:
+
+define: lsk, fd, off, whence;
+  h= hnd: fd;
+  now= bytes: 8;
+  a= addr: now;
+  r= win: "kernel32", "SetFilePointerEx", h, off, a, whence;
+  ok= lo32: r;
+  if: ok == 0;
+    e= werr: |;
+    return: e;
+  end:
+  p= peek: a, 8;
+  return: p
+end:
+
+define: ftl, fd;
+  p= lsk: fd, 0, 1;
+  return: p
+end:
+
+// The size of a file in bytes, or a negative number. //
+define: fsz, path;
+  w= wcs: path;
+  a= addr: w;
+  data= bytes: 40;
+  d= addr: data;
+  r= win: "kernel32", "GetFileAttributesExW", a, 0, d;
+  ok= lo32: r;
+  if: ok == 0;
+    e= werr: |;
+    return: e;
+  end:
+  high= peek: d + 28, 4;
+  low= peek: d + 32, 4;
+  return: high * 4294967296 + low
+end:
+
+define: rmv, path;
+  w= wcs: path;
+  a= addr: w;
+  r= win: "kernel32", "DeleteFileW", a;
+  ok= lo32: r;
+  if: ok == 0;
+    e= werr: |;
+    return: e;
+  end:
+  return: 0
+end:
+
+define: rnm, from, to;
+  w1= wcs: from;
+  a1= addr: w1;
+  w2= wcs: to;
+  a2= addr: w2;
+  r= win: "kernel32", "MoveFileExW", a1, a2, 1;
+  ok= lo32: r;
+  if: ok == 0;
+    e= werr: |;
+    return: e;
+  end:
+  return: 0
+end:
+
+define: mkd, path, mode;
+  w= wcs: path;
+  a= addr: w;
+  r= win: "kernel32", "CreateDirectoryW", a, 0;
+  ok= lo32: r;
+  if: ok == 0;
+    e= werr: |;
+    return: e;
+  end:
+  return: 0
+end:
+
+define: rmd, path;
+  w= wcs: path;
+  a= addr: w;
+  r= win: "kernel32", "RemoveDirectoryW", a;
+  ok= lo32: r;
+  if: ok == 0;
+    e= werr: |;
+    return: e;
+  end:
+  return: 0
+end:
+
+define: chd, path;
+  w= wcs: path;
+  a= addr: w;
+  r= win: "kernel32", "SetCurrentDirectoryW", a;
+  ok= lo32: r;
+  if: ok == 0;
+    e= werr: |;
+    return: e;
+  end:
+  return: 0
+end:
+
+// Is the file there: 0 if so, or a negative number. The mode is not looked at. //
+define: acc, path, mode;
+  w= wcs: path;
+  a= addr: w;
+  r= win: "kernel32", "GetFileAttributesW", a;
+  v= lo32: r;
+  if: v == 4294967295;
+    return: -2;
+  end:
+  return: 0
+end:
+
+define: cwd;
+  b= bytes: 4096;
+  a= addr: b;
+  r= win: "kernel32", "GetCurrentDirectoryW", 2048, a;
+  n= lo32: r;
+  if: n == 0 or n > 2048;
+    fail: "no folder";
+  end:
+  t= u16: a;
+  return: t
+end:

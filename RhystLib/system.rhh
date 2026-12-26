@@ -1,0 +1,12 @@
+// system: use: system
+// args -> list of command line arguments; env: name -> text or none; exit: code
+// run_command: program, args... -> r.code r.output r.error; a list stands for its items
+// run_program: program, args... -> exit code, runs on this terminal
+// self_path -> path of the running program
+
+nat: args, 240, 0, 0
+nat: env, 241, 1, 1
+nat: exit, 243, 1, 1
+nat: run_command, 244, 1, 255
+nat: self_path, 245, 0, 0
+nat: run_program, 246, 1, 255

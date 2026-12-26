@@ -1,0 +1,164 @@
+// librhy: numbers, random, environment, exit. //
+u: bytes, text, list, system
+u: librhy
+SEED= 1
+DIGITS= "0123456789abcdefghijklmnopqrstuvwxyz"
+
+define: ato, p;
+  i= 0;
+  while: true;
+    c= peek: p + i, 1;
+    if: c == 32 or c >= 9 and c <= 13;
+      i= i + 1;
+    else;
+      break;
+    end:
+  end:
+  sign= 1;
+  c= peek: p + i, 1;
+  if: c == 45;
+    sign= -1;
+    i= i + 1;
+  elif: c == 43;
+    i= i + 1;
+  end:
+  v= 0;
+  while: true;
+    c= peek: p + i, 1;
+    if: c < 48 or c > 57;
+      break;
+    end:
+    v= v * 10 + c - 48;
+    i= i + 1;
+  end:
+  return: v * sign
+end:
+
+// strtol: the number at p in base 2 to 36. //
+define: stl, p, base;
+  i= 0;
+  while: true;
+    c= peek: p + i, 1;
+    if: c == 32 or c >= 9 and c <= 13;
+      i= i + 1;
+    else;
+      break;
+    end:
+  end:
+  sign= 1;
+  c= peek: p + i, 1;
+  if: c == 45;
+    sign= -1;
+    i= i + 1;
+  elif: c == 43;
+    i= i + 1;
+  end:
+  v= 0;
+  while: true;
+    c= peek: p + i, 1;
+    d= 99;
+    if: c >= 48 and c <= 57;
+      d= c - 48;
+    elif: c >= 97 and c <= 122;
+      d= c - 87;
+    elif: c >= 65 and c <= 90;
+      d= c - 55;
+    end:
+    if: d >= base;
+      break;
+    end:
+    v= v * base + d;
+    i= i + 1;
+  end:
+  return: v * sign
+end:
+
+// itoa: a number as text in base 2 to 36. //
+define: ita, n, base;
+  if: n == 0;
+    return: "0";
+  end:
+  neg= n < 0;
+  if: neg;
+    n= 0 - n;
+  end:
+  out= "";
+  while: n > 0;
+    r= n % base;
+    out= DIGITS[r] & out;
+    n= dvd: n, base;
+  end:
+  if: neg;
+    out= "-" & out;
+  end:
+  return: out
+end:
+
+define: srd, s;
+  global SEED= s % 2147483646 + 1;
+  return: none
+end:
+
+define: rnd;
+  global SEED= SEED * 48271 % 2147483647;
+  return: SEED
+end:
+
+// A random number from lo to hi. //
+define: rng, lo, hi;
+  r= rnd: |;
+  span= hi - lo + 1;
+  return: lo + r % span
+end:
+
+define: bye, code;
+  exit: code;
+  return: none
+end:
+
+define: abo;
+  exit: 134;
+  return: none
+end:
+
+define: isq, n;
+  if: n < 2;
+    return: n;
+  end:
+  x= n;
+  y= dvd: x + 1, 2;
+  while: y < x;
+    x= y;
+    q= dvd: n, x;
+    y= dvd: x + q, 2;
+  end:
+  return: x
+end:
+
+define: ipw, a, b;
+  r= 1;
+  while: b > 0;
+    if: b % 2 == 1;
+      r= r * a;
+    end:
+    a= a * a;
+    b= dvd: b, 2;
+  end:
+  return: r
+end:
+
+define: fac, n;
+  r= 1;
+  i= 2;
+  while: i <= n;
+    r= r * i;
+    i= i + 1;
+  end:
+  return: r
+end:
+
+// The value of an environment variable, or none. //
+define: gen, name;
+  v= env: name;
+  return: v
+end:

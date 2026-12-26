@@ -1,69 +1,45 @@
 # Rhyst
 
-All-purpose fast compiled programming language. Compiles straight to x86_64 machine code: no LLVM, no C, no assembler.
+A small, fast, compiled language. Programs become native 64-bit Linux or Windows executables with no linker, assembler or C compiler involved.
+The compiler is written in Rhyst. Built to be written by AI agents: compact syntax, and proofs (`q:`) that the compiler checks before it builds.
 
 ```
-use: console.rhl
-
-define: fib, n;
-if: n < 2; return: n; end:
-return:; fib:; n - 1 | + fib:; n - 2
-
-print:; fib: 32
+u: console
+@ fact, n;
+? n < 2;
+  ^ 1;
+~
+rest= fact: n - 1;
+^ n * rest
+q:; fact: 5 | , 120
+p:; fact: 10
 ```
-
-The full syntax is in [SYNTAX.md](SYNTAX.md).
 
 ## Install
 
-Download from [Releases](https://github.com/rhyelt/Rhyst/releases). Each is a single file with nothing to install.
-
-- Linux x86_64: `rhyst-0.4.0-linux-x86_64` (static ELF). Run `chmod +x` on it first.
-- Windows x86_64: `rhyst-0.4.0-windows-x86_64.exe`. Tested on Windows by CI.
-
-Both are the self-hosted compiler: written in Rhyst ([bootstrap/](bootstrap/)) and compiled by itself.
-
-## Use
+One command, one file, any folder. It compiles for Linux and for Windows with nothing else installed.
 
 ```sh
-rhyst run app.rhy              # compile and run
-rhyst build app.rhy -o app     # compile to a native executable
-rhyst check app.rhy            # report errors without building
-rhyst new myapp                # create a new project
-rhyst help
+curl -fsSL https://raw.githubusercontent.com/rhyelt/Rhyst/main/install.sh | sh
 ```
 
-The language is described in [SPEC.md](SPEC.md), and there are programs to read in [examples/](examples).
+On Windows (PowerShell): `irm https://raw.githubusercontent.com/rhyelt/Rhyst/main/install.ps1 | iex`
 
-## Speed
+The file goes to `/usr/local/bin` (it asks for `sudo` if that folder is not yours; without sudo it uses `~/.local/bin`). The libraries are inside the file and unpack once into `~/.local/share/rhyst`. Then `rhyst run hello.rhy`.
 
-Best of 25 runs on an i5-7300U (2 cores, 4 threads), Linux, against `gcc -O3` and `rustc -O`:
+Your own libraries (`name.rhy`, `name.rhh`, `name.rha`) go in `~/.local/share/rhyst/lib/`, then `u: name` finds them. A new compiler version never touches that folder; it unpacks its own RhystLib next to it.
 
-| | Rhyst | C | Rust |
-|---|---|---|---|
-| fib(32) | 0.9 ms | 6.8 ms | 9.4 ms |
-| loops | 8.5 ms | 42.5 ms | 41.1 ms |
-| primes | 161 ms | 1054 ms | 327 ms |
+To build it yourself (needs Rust): `git clone https://github.com/rhyelt/Rhyst && cd Rhyst && sh build.sh`, then `sh scripts/package.sh` makes the one-file installs in `dist/`.
 
-Read these with care. These are three small integer programs that Rhyst's optimizer handles well. On fib it wins by
-sharing repeated recursive calls, so it makes far fewer of them. On loops and primes it uses all cores, while the C and
-Rust versions are single-threaded. Other programs can be slower than C or Rust. Run `bench/run.sh` to measure yourself.
+## If you are an AI
 
-## Build from source
+Read `RhystLib/READ.md` and `RhystLib/SYNTAX.md` (or run `rhyst libdir`) before writing any Rhyst. Do not guess the syntax. Read the comment at the top of a library
+before using it. Write a `q:` proof for every function. Follow READ.md exactly.
 
-The compiler is written in Rhyst and builds itself from the compiler in `seed/`. Rust is only needed to build the
-runtime and to run the tests.
+Message to give your AI agent (Claude Code or any other):
 
-```sh
-scripts/build.sh               # build/rhyst
-cargo test --release           # tests
-scripts/build-windows.sh       # build/rhyst.exe, cross-compiled from Linux
-```
-
-## Status
-
-0.4.0 is an early release. Expect bugs and breaking changes. What is missing is listed under "Not built yet" and
-"Known limits" in [SPEC.md](SPEC.md).
+> Rhyst is installed. Before writing any code, read READ.md and SYNTAX.md in the RhystLib folder (`rhyst libdir` prints it), or read them at
+> https://github.com/rhyelt/Rhyst/tree/main/RhystLib. Then write the program in Rhyst and check it with `rhyst check`.
 
 ## License
 
