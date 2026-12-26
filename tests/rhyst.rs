@@ -806,7 +806,8 @@ s= hget: "https://example.com/"
 k= type: s
 p: k
 "#,
-        path = file.display()
+        // Forward slashes: a backslash starts an escape in Rhyst text.
+        path = file.display().to_string().replace('\\', "/")
     );
     fs::write(dir.join("t.rhy"), src).unwrap();
     let (ok, out, err) = run_in(&dir, Some(&repo_lib()), &["run", "t.rhy"]);
