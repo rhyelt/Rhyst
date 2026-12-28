@@ -1080,3 +1080,32 @@ fn bytes_function_called_from_a_loop() {
     assert!(err.contains("alias: takes 2 values"), "{err}");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn mcp_and_cli_reject_bad_input_cleanly() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let (dir, _) = scratch("badinput");
+    fs::write(dir.join("ok.rhy"), "u: console\np: 1\n").unwrap();
+    // Command line mistakes give a message, never an internal error.
+    for (args, want) in [
+        (vec!["run", "--timeout", "abc", "ok.rhy"], "--timeout takes a whole number"),
+        (vec!["run", "--timeout", "0", "ok.rhy"], "--timeout takes a whole number"),
+        (vec!["test", "nodir"], "can't read the folder nodir"),
+        (vec!["doc", ""], "doc needs a name"),
+        (vec!["fmt"], "fmt needs a .rhy file"),
+    ] {
+        let (ok, _, err) = run_in(&dir, None, &args);
+        assert!(!ok && err.contains(want) && !err.contains("bootstrap/"), "{args:?}: {err}");
+    }
+    let (ok, out, _) = run_in(&dir, None, &["check", "ok.rhy", "--json"]);
+    assert!(ok && out == "{\"ok\":true}\n", "{out}");
+    // The MCP server survives lines that are not requests.
+    let mut child = Command::new(rhyst()).current_dir(&dir).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"not json\n[1,2]\n5\nnull\n{\"id\":1}\n{\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"nope\"}}\n{\"id\":3,\"method\":\"ping\"}\n").unwrap();
+    let o = child.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    assert_eq!(out.lines().count(), 7, "{out}");
+    assert!(out.contains("-32700") && out.contains("-32600") && out.contains("unknown tool nope") && out.lines().last().unwrap().contains("\"id\":3,\"result\":{}"), "{out}");
+    fs::remove_dir_all(&dir).unwrap();
+}

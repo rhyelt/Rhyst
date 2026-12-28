@@ -1522,6 +1522,10 @@ end:
 
 define: run_tests, dir;
   names= list_folder: dir;
+  listed= type: names;
+  if: listed == "fail";
+    quit:; "error: can't read the folder " & dir |;
+  end:
   count= 0;
   failed= 0;
   results= [];
@@ -1654,13 +1658,19 @@ define: cli, given;
   end:
   kept= [];
   past= false;
+  cmd_seen= none;
   for: g, given;
     if: g == "--json" and not past;
       global JSON_MODE= true;
     else;
       push: kept, g;
+      if: cmd_seen == none;
+        cmd_seen= g;
+      end:
     end:
-    if: ends: g, ".rhy";
+    // After the program's file, the rest belongs to the program (run only). //
+    is_file= ends: g, ".rhy";
+    if: is_file and cmd_seen == "run";
       past= true;
     end:
   end:
@@ -1746,6 +1756,10 @@ define: cli, given;
         i= i + 1;
       elif: g == "--timeout" and i + 1 < count;
         t= number: given[i + 1];
+        kind= type: t;
+        if: kind != "int" or t < 1;
+          quit:; "error: --timeout takes a whole number of seconds, like  --timeout 10 (got " & given[i + 1] & ")" |;
+        end:
         global SANDBOX_TIMEOUT= t;
         i= i + 2;
       else;

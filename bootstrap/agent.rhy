@@ -59,6 +59,10 @@ end:
 
 // rhyst doc name: where a library function lives, how it is used and how many arguments it takes. //
 define: doc, name;
+  name= trim: name;
+  if: name == "";
+    quit: "error: doc needs a name, like  rhyst doc split";
+  end:
   lib= lib_dir: |;
   files= list_folder: lib;
   known= [];
@@ -288,6 +292,10 @@ define: fmt, given;
     else;
       push: files, g;
     end:
+  end:
+  nfiles= len: files;
+  if: nfiles == 0;
+    quit: "error: fmt needs a .rhy file";
   end:
   changed= [];
   for: f, files;
@@ -550,12 +558,37 @@ define: mcp_run, items;
   return: [text, bad]
 end:
 
+// A field of a map, or none if it is not a map or has no such field. //
+define: field, m, key;
+  kind= type: m;
+  if: kind != "map";
+    return: none;
+  end:
+  return: m[key]
+end:
+
 define: mcp_call, name, args;
-  if: args == none;
+  known= ["rhyst_check", "rhyst_run", "rhyst_symbols", "rhyst_doc", "rhyst_fmt", "rhyst_test"];
+  is_known= false;
+  for: k, known;
+    if: k == name;
+      is_known= true;
+    end:
+  end:
+  if: not is_known;
+    return: ["unknown tool " & name, true];
+  end:
+  kind= type: args;
+  if: kind != "map";
     args= {};
   end:
   if: name == "rhyst_doc";
-    return: mcp_run: [ME, "--json", "doc", args.name];
+    word= args.name;
+    wk= type: word;
+    if: wk != "text";
+      return: ["rhyst_doc needs a name", true];
+    end:
+    return: mcp_run: [ME, "--json", "doc", word];
   end:
   if: name == "rhyst_test";
     dir= args.dir;
@@ -582,7 +615,8 @@ define: mcp_call, name, args;
     end:
   elif: name == "rhyst_run";
     seconds= args.timeout;
-    if: seconds == none;
+    kind= type: seconds;
+    if: kind != "int" or seconds < 1;
       seconds= 10;
     end:
     items= [ME, "--json", "run", "--timeout", text: seconds];
@@ -591,9 +625,10 @@ define: mcp_call, name, args;
     end:
     push: items, path;
     extra= args.args;
-    if: extra != none;
+    kind= type: extra;
+    if: kind == "list";
       for: x, extra;
-        push: items, x;
+        push: items, text: x;
       end:
     end:
     r= run_command: items;
@@ -624,16 +659,27 @@ define: mcp_serve;
       mcp_error: none, -32700, "parse error";
       continue;
     end:
+    if: kind != "map";
+      mcp_error: none, -32600, "invalid request: a JSON object is expected";
+      continue;
+    end:
     id= msg.id;
     method= msg.method;
     if: id == none;
       continue;
     end:
+    mk= type: method;
+    if: mk != "text";
+      mcp_error: id, -32600, "invalid request: method must be text";
+      continue;
+    end:
+    params= field: msg, "params";
     if: method == "initialize";
       version= "2025-06-18";
-      asked= msg.params;
-      if: asked != none and asked.protocolVersion != none;
-        version= asked.protocolVersion;
+      asked= field: params, "protocolVersion";
+      ak= type: asked;
+      if: ak == "text";
+        version= asked;
       end:
       mcp_result: id, {protocolVersion: version, capabilities: {tools: {}}, serverInfo: {name: "rhyst", version: VERSION}};
     elif: method == "ping";
@@ -642,8 +688,14 @@ define: mcp_serve;
       list= mcp_tools: |;
       mcp_result: id, {tools: list};
     elif: method == "tools/call";
-      params= msg.params;
-      done= mcp_call: params.name, params.arguments;
+      tool= field: params, "name";
+      tk= type: tool;
+      if: tk != "text";
+        mcp_error: id, -32602, "invalid params: name must be text";
+        continue;
+      end:
+      given= field: params, "arguments";
+      done= mcp_call: tool, given;
       mcp_result: id, {content: [{type: "text", text: done[0]}], isError: done[1]};
     else;
       mcp_error: id, -32601, "method not found: " & method;
