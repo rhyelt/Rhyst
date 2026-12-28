@@ -1028,3 +1028,32 @@ fn run_with_limits() {
     assert_ne!(out, "-1\n");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn mcp_server_tools() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let (dir, _) = scratch("mcp");
+    let mut c = Command::new(rhyst());
+    c.current_dir(&dir).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let input = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"rhyst_check\",\"arguments\":{\"source\":\"u: console\\nx= nope: 1\\n\"}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"rhyst_doc\",\"arguments\":{\"name\":\"sw\"}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"nope\"}\n",
+    );
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).to_string();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 5, "{out}");
+    assert!(lines[0].contains("\"protocolVersion\":\"2025-06-18\"") && lines[0].contains("\"serverInfo\""), "{out}");
+    assert!(lines[1].contains("rhyst_check") && lines[1].contains("rhyst_run") && lines[1].contains("rhyst_doc"), "{out}");
+    assert!(lines[2].contains("E012") && lines[2].contains("\"isError\":true"), "{out}");
+    assert!(lines[3].contains("starts") && lines[3].contains("\"isError\":false"), "{out}");
+    assert!(lines[4].contains("-32601"), "{out}");
+    fs::remove_dir_all(&dir).unwrap();
+}

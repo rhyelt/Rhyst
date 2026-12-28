@@ -481,3 +481,173 @@ define: sandbox_exec, image, args, seconds, no_net;
   r= sys: 322, fd, empty_at, argv_at, envp_at, 4096;
   return: "can't start the program (error " & r & ")"
 end:
+
+// ---- rhyst mcp: a Model Context Protocol server on stdin and stdout, so an agent can call the compiler as tools. ----
+define: mcp_send, msg;
+  t= to_json: msg;
+  print: t;
+  return: none
+end:
+
+define: mcp_result, id, result;
+  mcp_send: {jsonrpc: "2.0", id: id, result: result};
+  return: none
+end:
+
+define: mcp_error, id, code, message;
+  mcp_send: {jsonrpc: "2.0", id: id, error: {code: code, message: message}};
+  return: none
+end:
+
+define: mcp_tool_def, name, description, props, required;
+  schema= {type: "object", properties: props, required: required};
+  return: {name: name, description: description, inputSchema: schema}
+end:
+
+define: mcp_tools;
+  path= {type: "string", description: "Path of a .rhy file"};
+  source= {type: "string", description: "Rhyst source text, used when no path is given"};
+  both= {path: path, source: source};
+  tools= [];
+  push: tools, mcp_tool_def: "rhyst_check", "Check a program for errors and proofs without running it. Errors come back as JSON with a stable code, line and suggested fix.", both, [];
+  run_props= {path: path, source: source, args: {type: "array", items: {type: "string"}, description: "Arguments for the program"}, timeout: {type: "number", description: "Seconds before the program is stopped (default 10)"}, no_net: {type: "boolean", description: "Block network calls (default true)"}};
+  push: tools, mcp_tool_def: "rhyst_run", "Build and run a program with a time limit and no network. Gives its exit code, output and errors.", run_props, [];
+  push: tools, mcp_tool_def: "rhyst_symbols", "List the functions and structs a program defines, with parameters and line numbers.", both, [];
+  push: tools, mcp_tool_def: "rhyst_doc", "Look up a library function by name or short name: its library, usage lines and argument counts.", {name: {type: "string", description: "Function name, like split or sw"}}, ["name"];
+  push: tools, mcp_tool_def: "rhyst_fmt", "Format a program with the usual layout. With source, the formatted text is returned.", both, [];
+  push: tools, mcp_tool_def: "rhyst_test", "Run every *_test.rhy file in a folder and give the results as JSON.", {dir: {type: "string", description: "Folder (default .)"}}, [];
+  return: tools
+end:
+
+// A file for a tool: the given path, or a temporary file holding the given source. Gives [path, is_temporary]. //
+define: mcp_file, args;
+  path= args.path;
+  if: path != none;
+    return: [path, false];
+  end:
+  src= args.source;
+  if: src == none;
+    return: [none, false];
+  end:
+  dir= env: "TMPDIR";
+  if: dir == none or dir == "";
+    dir= "/tmp";
+  end:
+  n= random: 1, 999999999;
+  tmp= dir & "/rhyst-mcp-" & n & ".rhy";
+  write: tmp, src;
+  return: [tmp, true]
+end:
+
+// Runs the compiler with these arguments. Gives [text, is_error]. //
+define: mcp_run, items;
+  r= run_command: items;
+  text= r.output;
+  bad= r.code != 0;
+  if: r.error != "";
+    text= text & r.error;
+  end:
+  return: [text, bad]
+end:
+
+define: mcp_call, name, args;
+  if: args == none;
+    args= {};
+  end:
+  if: name == "rhyst_doc";
+    return: mcp_run: [ME, "--json", "doc", args.name];
+  end:
+  if: name == "rhyst_test";
+    dir= args.dir;
+    if: dir == none;
+      dir= ".";
+    end:
+    return: mcp_run: [ME, "--json", "test", dir];
+  end:
+  got= mcp_file: args;
+  path= got[0];
+  if: path == none;
+    return: ["give a path or a source", true];
+  end:
+  result= none;
+  if: name == "rhyst_check";
+    result= mcp_run: [ME, "--json", "check", path];
+  elif: name == "rhyst_symbols";
+    result= mcp_run: [ME, "--json", "symbols", path];
+  elif: name == "rhyst_fmt";
+    result= mcp_run: [ME, "--json", "fmt", path];
+    if: got[1] and not result[1];
+      neat= read: path;
+      result= [neat, false];
+    end:
+  elif: name == "rhyst_run";
+    seconds= args.timeout;
+    if: seconds == none;
+      seconds= 10;
+    end:
+    items= [ME, "--json", "run", "--timeout", text: seconds];
+    if: args.no_net != false;
+      push: items, "--no-net";
+    end:
+    push: items, path;
+    extra= args.args;
+    if: extra != none;
+      for: x, extra;
+        push: items, x;
+      end:
+    end:
+    r= run_command: items;
+    body= to_json: {code: r.code, output: r.output, error: r.error};
+    result= [body, false];
+  else;
+    result= ["unknown tool " & name, true];
+  end:
+  if: got[1];
+    delete_file: path;
+  end:
+  return: result
+end:
+
+define: mcp_serve;
+  while: true;
+    line= input: |;
+    if: line == none;
+      break;
+    end:
+    t= trim: line;
+    if: t == "";
+      continue;
+    end:
+    msg= parse_json: t;
+    kind= type: msg;
+    if: kind == "fail";
+      mcp_error: none, -32700, "parse error";
+      continue;
+    end:
+    id= msg.id;
+    method= msg.method;
+    if: id == none;
+      continue;
+    end:
+    if: method == "initialize";
+      version= "2025-06-18";
+      asked= msg.params;
+      if: asked != none and asked.protocolVersion != none;
+        version= asked.protocolVersion;
+      end:
+      mcp_result: id, {protocolVersion: version, capabilities: {tools: {}}, serverInfo: {name: "rhyst", version: VERSION}};
+    elif: method == "ping";
+      mcp_result: id, {};
+    elif: method == "tools/list";
+      list= mcp_tools: |;
+      mcp_result: id, {tools: list};
+    elif: method == "tools/call";
+      params= msg.params;
+      done= mcp_call: params.name, params.arguments;
+      mcp_result: id, {content: [{type: "text", text: done[0]}], isError: done[1]};
+    else;
+      mcp_error: id, -32601, "method not found: " & method;
+    end:
+  end:
+  return: 0
+end:
