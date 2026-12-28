@@ -9,6 +9,22 @@ seed="${RHYST_SEED:-seed/rhyst-linux-x86_64}"
 RHYST_LIB="$PWD/RhystLib"; export RHYST_LIB
 # The seed was built before the hash op existed, so the first stage does not use the build cache.
 RHYST_NOCACHE=1; export RHYST_NOCACHE
+# --fast: the compiler already in build/ compiles the new sources once. No seed stages, no fixed point check, no Windows.
+# The runtime is rebuilt only if its Rust files changed. Run the full build (no --fast) before a release.
+if [ "$1" = "--fast" ]; then
+  [ -x build/rhyst ] || { echo "run: sh build.sh   once first" >&2; exit 1; }
+  if [ ! -f build/runtime-linux-core ] || [ -n "$(find runtime -newer build/runtime-linux-core -name '*.rs' | head -1)" ]; then
+    sh scripts/build-runtime.sh
+    mkdir -p RhystLib/runtime
+    cp build/runtime-linux RhystLib/runtime/elf64
+    cp build/runtime-linux-core RhystLib/runtime/elf64-core
+  fi
+  RHYST_RUNTIME=build/runtime-linux-core build/rhyst build bootstrap/rhyst.rhy -o build/rhyst.new
+  mv build/rhyst.new build/rhyst
+  sh scripts/build-librhy.sh
+  echo "built build/rhyst (fast)"
+  exit 0
+fi
 sh scripts/build-runtime.sh
 mkdir -p RhystLib/runtime
 cp build/runtime-linux RhystLib/runtime/elf64

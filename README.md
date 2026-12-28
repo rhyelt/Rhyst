@@ -29,7 +29,7 @@ The file goes to `/usr/local/bin` (it asks for `sudo` if that folder is not your
 
 Your own libraries (`name.rhy`, `name.rhh`, `name.rha`) go in `~/.local/share/rhyst/lib/`, then `u: name` finds them. A new compiler version never touches that folder; it unpacks its own RhystLib next to it.
 
-To build it yourself (needs Rust): `git clone https://github.com/rhyelt/Rhyst && cd Rhyst && sh build.sh`, then `sh scripts/package.sh` makes the one-file installs in `dist/`.
+To build it yourself (needs Rust): `git clone https://github.com/rhyelt/Rhyst && cd Rhyst && sh build.sh`, then `sh scripts/package.sh` makes the one-file installs in `dist/`. While you work on the compiler, `sh build.sh --fast` rebuilds it in about a second with the compiler you already have (no seed stages, no Windows, no fixed point check); run the full `sh build.sh` before a release.
 
 ## If you are an AI
 
