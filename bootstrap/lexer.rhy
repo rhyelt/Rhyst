@@ -150,6 +150,7 @@ define: lex, src;
     if: k == 6;
       j= skip_bytes: b, i, WORDS, true;
       w= text_of: b, i, j;
+      i0= i;
       x= 0;
       y= 0;
       if: j < n;
@@ -161,7 +162,11 @@ define: lex, src;
       i= j;
       if: x == 58;
         i= j + 1;
-        short= SHORT[w];
+        // Only words of one or two letters can be short forms: skip the lookup for the rest. //
+        short= none;
+        if: j - i0 <= 2;
+          short= SHORT[w];
+        end:
         if: short != none;
           m= len: out;
           at_start= m == 0;
@@ -203,9 +208,12 @@ define: lex, src;
         i= j + 1;
         push: out, ["assign", w, line + OFFSET];
       else;
-        bare= BARE[w];
-        if: bare != none;
-          w= bare;
+        // bk and ct are the only bare short words, and they start with b or c. //
+        if: c == 98 or c == 99;
+          bare= BARE[w];
+          if: bare != none;
+            w= bare;
+          end:
         end:
         push: out, ["word", w, line + OFFSET];
       end:

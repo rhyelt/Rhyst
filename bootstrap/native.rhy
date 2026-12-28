@@ -5,6 +5,12 @@ use: bytes.rhl
 use: bits.rhl
 
 INTS= {}
+// For each function, "int" or "bytes" for every parameter. A bytes parameter is a byte buffer: it can be indexed (b[i]) and measured (len: b), nothing else. //
+KINDS= {}
+// Functions whose int code has no fast/ version (they take bytes, or call one that does). //
+NOFAST= {}
+// The bytes parameters of the function being checked. //
+CURB= {}
 NAT_ARGS= [7, 6, 2, 1, 8, 9]
 NAT_VARS= [3, 12, 13, 14]
 NAT_LEAF= [3, 12, 13, 14, 8, 9, 10, 11]
@@ -170,7 +176,80 @@ define: is_small, e;
 end:
 
 // Names of the functions that can be compiled unboxed. //
+// Parameters that the integer check ran into as byte buffers (indexed, measured with len, or handed to a function that takes bytes there), per function. Found while checking, so nothing is walked for them. //
+WANTB= {}
+CURF= ""
+CURP= {}
+
+define: want_bytes, name;
+  w= WANTB[CURF];
+  if: w == none;
+    w= {};
+    WANTB[CURF]= w;
+  end:
+  w[name]= true;
+  return: none
+end:
+
+// The kinds of f's parameters from what was found. Gives none if nothing changed. //
+define: refresh_kinds, f;
+  w= WANTB[f[0]];
+  if: w == none;
+    return: false;
+  end:
+  out= [];
+  for: p, f[1];
+    if: w[p] == true;
+      push: out, "bytes";
+    else;
+      push: out, "int";
+    end:
+  end:
+  old= KINDS[f[0]];
+  if: old == out;
+    return: false;
+  end:
+  KINDS[f[0]]= out;
+  return: true
+end:
+
 define: infer;
+  ok= {};
+  for: f, FUNC_LIST;
+    ok[f[0]]= true;
+  end:
+  for: f, FUNC_LIST;
+    none_given= [];
+    for: p, f[1];
+      push: none_given, "int";
+    end:
+    KINDS[f[0]]= none_given;
+  end:
+  off= env: "RHYST_NOBYTES";
+  rounds= 0;
+  while: true;
+    ok= infer_once: |;
+    if: off != none or rounds >= 6;
+      mark_nofast: ok;
+      return: ok;
+    end:
+    changed= false;
+    for: f, FUNC_LIST;
+      got= refresh_kinds: f;
+      if: got;
+        changed= true;
+      end:
+    end:
+    if: not changed;
+      mark_nofast: ok;
+      return: ok;
+    end:
+    rounds= rounds + 1;
+  end:
+  return: none
+end:
+
+define: infer_once;
   ok= {};
   for: f, FUNC_LIST;
     ok[f[0]]= true;
@@ -197,6 +276,36 @@ define: infer;
   return: none
 end:
 
+// NOFAST: the int functions that take bytes, and the ones that call them (also through others). //
+define: mark_nofast, ok;
+  changed= true;
+  while: changed;
+    changed= false;
+    for: f, FUNC_LIST;
+      if: ok[f[0]] == true and NOFAST[f[0]] != true;
+        hit= false;
+        for: kd, KINDS[f[0]];
+          if: kd == "bytes";
+            hit= true;
+          end:
+        end:
+        all= [];
+        walk: f[2], all;
+        for: e, all;
+          if: e[0] == "call" and NOFAST[e[1]] == true;
+            hit= true;
+          end:
+        end:
+        if: hit;
+          NOFAST[f[0]]= true;
+          changed= true;
+        end:
+      end:
+    end:
+  end:
+  return: none
+end:
+
 define: qualifies, f, ok;
   params= f[1];
   n= len: params;
@@ -210,6 +319,17 @@ define: qualifies, f, ok;
   if: n > 6 or distinct != n or name == "try" or name == "fail" or name == "spawn";
     return: false;
   end:
+  bs= {};
+  i= 0;
+  for: kd, KINDS[f[0]];
+    if: kd == "bytes";
+      bs[params[i]]= true;
+    end:
+    i= i + 1;
+  end:
+  global CURB= bs;
+  global CURF= f[0];
+  global CURP= set;
   r= check_block: f[2], [set], ok;
   return: r == "leaves"
 end:
@@ -247,7 +367,7 @@ define: check_stmt, s, box, ok;
   k= s[0];
   set= box[0];
   if: k == "assign";
-    if: s[3] or s[5] != none or s[6] != none;
+    if: s[3] or s[5] != none or s[6] != none or CURB[s[2]] == true;
       return: "no";
     end:
     good= check_int: s[4], set, ok;
@@ -356,7 +476,16 @@ define: check_int, e, set, ok;
   if: k == "int";
     return: true;
   elif: k == "var";
-    return: set[e[1]] == true;
+    return: set[e[1]] == true and CURB[e[1]] != true;
+  elif: k == "index";
+    if: e[1][0] == "var" and CURB[e[1][1]] == true;
+      r= check_int: e[2], set, ok;
+      return: r;
+    end:
+    if: e[1][0] == "var" and CURP[e[1][1]] == true;
+      want_bytes: e[1][1];
+    end:
+    return: false;
   elif: k == "neg";
     r= check_int: e[1], set, ok;
     return: r;
@@ -370,6 +499,16 @@ define: check_int, e, set, ok;
       return: r;
     end:
   elif: k == "call";
+    if: e[1] == "len" and FUNCS["len"] == none;
+      n= len: e[2];
+      if: n == 1 and e[2][0][0] == "var" and CURB[e[2][0][1]] == true;
+        return: true;
+      end:
+      if: n == 1 and e[2][0][0] == "var" and CURP[e[2][0][1]] == true;
+        want_bytes: e[2][0][1];
+      end:
+      return: false;
+    end:
     if: ok[e[1]] == true;
       f= FUNCS[e[1]];
       want= len: f[1];
@@ -377,11 +516,21 @@ define: check_int, e, set, ok;
       if: want != got;
         return: false;
       end:
+      kinds= KINDS[e[1]];
+      i= 0;
       for: a, e[2];
-        r= check_int: a, set, ok;
+        if: kinds[i] == "bytes";
+          r= a[0] == "var" and CURB[a[1]] == true;
+          if: a[0] == "var" and CURP[a[1]] == true and not r;
+            want_bytes: a[1];
+          end:
+        else;
+          r= check_int: a, set, ok;
+        end:
         if: not r;
           return: false;
         end:
+        i= i + 1;
       end:
       return: true;
     end:
@@ -560,19 +709,58 @@ define: int_entry, f;
   return: none
 end:
 
+// The entry of a function that has no fast version: the arguments are checked (ints are tagged, bytes are byte buffers), then the int version runs. //
+define: plain_entry, f;
+  n= len: f[1];
+  kinds= KINDS[f[0]];
+  generic= [];
+  i= 0;
+  while: i < n;
+    if: kinds[i] == "bytes";
+      add_hex: CODE, "488b82";
+      add_int: CODE, 8 * i, 4;
+      add_hex: CODE, "a801";
+      at= jcc: "85";
+      push: generic, at;
+      add_hex: CODE, "4881f800100000";
+      at= jcc: "82";
+      push: generic, at;
+      add_hex: CODE, "48833809";
+      at= jcc: "85";
+      push: generic, at;
+    else;
+      add_hex: CODE, "f682";
+      add_int: CODE, 8 * i, 4;
+      add_hex: CODE, "01";
+      at= jcc: "84";
+      push: generic, at;
+    end:
+    i= i + 1;
+  end:
+  int_call: f, "int";
+  add_hex: CODE, "48ffc0c3";
+  for: at, generic;
+    land: at;
+  end:
+  return: none
+end:
+
 define: int_call, f, version;
   n= len: f[1];
+  kinds= KINDS[f[0]];
   nat_mov: 10, 2;
   i= 0;
   while: i < n;
     r= NAT_ARGS[i];
     last= n - 1 - i;
     nat_mem: 139, r, 10, 8 * last;
-    hi= shift_right: r, 3;
-    add_bytes: CODE, 72 + hi;
-    add_bytes: CODE, 255;
-    lo= low3: r;
-    add_bytes: CODE, 200 + lo;
+    if: kinds[i] != "bytes";
+      hi= shift_right: r, 3;
+      add_bytes: CODE, 72 + hi;
+      add_bytes: CODE, 255;
+      lo= low3: r;
+      add_bytes: CODE, 200 + lo;
+    end:
     i= i + 1;
   end:
   add_hex: CODE, "e8";
@@ -700,7 +888,14 @@ define: int_body, f, regs;
   for: t, F["traps"];
     land: t[0];
     mark: t[1];
-    rt: t[2], 0;
+    count= len: t;
+    if: count > 3;
+      // An index outside a byte buffer: the buffer is in rcx and the index (n * 2) in rax. //
+      add_hex: CODE, "514883c00150";
+      rt: t[2], 2;
+    else;
+      rt: t[2], 0;
+    end:
   end:
   return: F["called"]
 end:
@@ -1007,6 +1202,13 @@ define: int_expr, e, F, saved;
     tagged: e[1];
   elif: k == "var";
     nat_get: 0, F["vars"][e[1]];
+  elif: k == "index";
+    int_expr: e[2], F, saved;
+    nat_get: 1, F["vars"][e[1][1]];
+    add_hex: CODE, "488b51104801d24839d0";
+    at= jcc: "83";
+    push: F["traps"], [at, F["line"], 37, 2];
+    add_hex: CODE, "488b512048d1f80fb64402104801c0";
   elif: k == "neg";
     int_expr: e[1], F, saved;
     add_hex: CODE, "48f7d8";
@@ -1074,6 +1276,9 @@ define: int_expr, e, F, saved;
         land: done;
       end:
     end:
+  elif: k == "call" and e[1] == "len" and FUNCS["len"] == none;
+    nat_get: 0, F["vars"][e[2][0][1]];
+    add_hex: CODE, "488b40104801c0";
   elif: k == "call";
     f= FUNCS[e[1]];
     all= [];

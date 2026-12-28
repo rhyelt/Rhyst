@@ -1925,6 +1925,7 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         }
         35 => c.err("integer overflow"),
         36 => c.err("division by zero"),
+        37 => c.err(&format!("index {} is outside {} bytes", un(a[1]), w(a[0], 0))),
         // ---- standard ----
         100 => {
             let mut o = String::new();

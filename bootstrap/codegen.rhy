@@ -1107,20 +1107,31 @@ define: expression, e;
     at= jcc: "85";
     push: slow, at;
     add_hex: CODE, "48833a03";
-    at= jcc: "85";
-    push: slow, at;
+    not_list= jcc: "85";
     add_hex: CODE, "4889ce48d1fe";
     add_hex: CODE, "483b7210";
     at= jcc: "83";
     push: slow, at;
     add_hex: CODE, "488b4220488b44f010";
     done= jmp: |;
+    // A byte buffer (kind 9): the same layout, the byte is read and made into an int. //
+    land: not_list;
+    add_hex: CODE, "48833a09";
+    at= jcc: "85";
+    push: slow, at;
+    add_hex: CODE, "4889ce48d1fe";
+    add_hex: CODE, "483b7210";
+    at= jcc: "83";
+    push: slow, at;
+    add_hex: CODE, "488b42200fb6443010488d440001";
+    done_bytes= jmp: |;
     for: at, slow;
       land: at;
     end:
     add_hex: CODE, "5251";
     rt: 17, 2;
     land: done;
+    land: done_bytes;
   elif: k == "field";
     expression: e[1];
     push_rax: |;
@@ -2078,7 +2089,10 @@ define: generate;
     at= len: CODE;
     addrs[f[0]]= at;
     unboxed= INTS[f[0]] == true;
-    if: unboxed;
+    nofast= NOFAST[f[0]] == true;
+    if: unboxed and nofast;
+      plain_entry: f;
+    elif: unboxed;
       int_entry: f;
     end:
     function: f[1], f[2], true;
@@ -2086,10 +2100,12 @@ define: generate;
       at= len: CODE;
       addrs["int/" & f[0]]= at;
       int_function: f;
-      at= len: CODE;
-      addrs["fast/" & f[0]]= at;
-      int_base_case: f;
-      fast_function: f;
+      if: not nofast;
+        at= len: CODE;
+        addrs["fast/" & f[0]]= at;
+        int_base_case: f;
+        fast_function: f;
+      end:
     end:
   end:
   // Small wrappers so built-ins can be the target of spawn: //
