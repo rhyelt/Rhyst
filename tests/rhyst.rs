@@ -86,7 +86,6 @@ failures! {
     unhandled_failure: "define: f;\nfail: \"boom\"\n\nf:" => "unhandled fail: boom";
     deadlock: "b= channel:\nprint:; receive: b" => "deadlock";
     infinite_recursion: "define: f;\nreturn:; f:\n\nf:" => "stack overflow";
-    call_without_nest: "print: len: \"a\"" => "needs :; instead of :";
     missing_library: "print:; sqrt: 4" => "Add  u: math  at the top";
     unknown_function: "nope: 1" => "no function called 'nope'";
     unclosed_text: "print: \"abc" => "missing its closing";
@@ -949,5 +948,27 @@ fn one_file_install() {
     let o = run(&["build", "t.rhy", "-f", "exe64", "-o", "t.exe"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(dir.join("t.exe").exists());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn agent_json_errors_and_nesting() {
+    let (dir, _) = scratch("agentjson");
+    fs::write(dir.join("a.rhy"), "u: console\nx= nope: 1\n").unwrap();
+    let (ok, _, err) = run_in(&dir, None, &["check", "--json", "a.rhy"]);
+    assert!(!ok);
+    assert!(err.starts_with("{\"error\":true,\"code\":\"E012\"") && err.contains("\"line\":2"), "{err}");
+    fs::write(dir.join("c.rhy"), "u: console\nt= bytes: \"a\"\n").unwrap();
+    let (_, _, err) = run_in(&dir, None, &["check", "--json", "c.rhy"]);
+    assert!(err.contains("\"code\":\"E011\"") && err.contains("add the line  u: bytes"), "{err}");
+    fs::write(dir.join("ok.rhy"), "u: console\n").unwrap();
+    let (ok, out, _) = run_in(&dir, None, &["check", "--json", "ok.rhy"]);
+    assert!(ok);
+    assert_eq!(out, "{\"ok\":true}\n");
+    // A call as the last parameter takes the rest of the line.
+    fs::write(dir.join("b.rhy"), "u: console, math\np: max: 3, min: 9, 5\ny= [1, 2]\np: len: y\n").unwrap();
+    let (ok, out, err) = run_in(&dir, None, &["run", "b.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "5\n2\n");
     fs::remove_dir_all(&dir).unwrap();
 }

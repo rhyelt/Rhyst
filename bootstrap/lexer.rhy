@@ -11,6 +11,107 @@ FILE= ""
 FLINES= []
 OFFSET= 0
 
+// --json (or RHYST_JSON=1): errors are printed as one JSON line {"error":true,"code":..,"message":..,"file":..,"line":..,"source":..,"fix":..} on stderr. //
+JSON_MODE= false
+
+define: json_text, s;
+  t= replace: s, "\\", "\\\\";
+  t= replace: t, "\"", "\\\"";
+  t= replace: t, "\n", "\\n";
+  t= replace: t, "\t", "\\t";
+  t= replace: t, "\r", "";
+  return: "\"" & t & "\""
+end:
+
+// Between two marks in a message, or "" if they are not both there. //
+define: between, s, a, b;
+  parts= split: s, a;
+  np= len: parts;
+  if: np < 2;
+    return: "";
+  end:
+  rest= parts[1];
+  if: b == "";
+    return: rest;
+  end:
+  more= split: rest, b;
+  return: more[0]
+end:
+
+// A stable code and a suggested fix for a message. The code never changes between releases, so an agent can match on it. //
+define: error_code, m;
+  if: contains: m, "Did you mean";
+    name= between: m, "Did you mean ", ":";
+    return: ["E010", "call " & name & ": instead"];
+  elif: contains: m, "library. Add  u: ";
+    lib= between: m, "Add  u: ", "  at the top";
+    return: ["E011", "add the line  u: " & lib & "  at the top of the file"];
+  elif: contains: m, "there is no function called";
+    return: ["E012", "define it with  define: name, params ... end:  or check the spelling with  rhyst doc <name>"];
+  elif: contains: m, ":; instead of :";
+    return: ["E020", "write the inner call as  f:; a, g: b |  or put it in a temporary first:  t= g: b  then  f: a, t"];
+  elif: contains: m, "missing its closing";
+    return: ["E030", "close the text with a double quote on the same line"];
+  elif: contains: m, "too big for an int";
+    return: ["E031", "ints are 63 bits: use a decimal (with a point) or split the number"];
+  elif: contains: m, "unexpected character";
+    return: ["E032", "remove it, or put it inside a text"];
+  elif: contains: m, "Rejected line";
+    return: ["E040", "a proof failed: fix the claim or the code it checks"];
+  elif: contains: m, "needs a .rhy file";
+    return: ["E050", "give the command a file ending in .rhy"];
+  end:
+  return: ["E000", ""]
+end:
+
+// Prints an error: the usual text, or JSON. composed is "error: message" then optionally a newline, "  --> file:line", a newline and "   |  source". //
+define: report, composed;
+  if: not JSON_MODE;
+    error: composed;
+    return: none;
+  end:
+  body= composed;
+  head= starts: body, "error: ";
+  if: head;
+    size= len: body;
+    body= slice: body, 7, size;
+  end:
+  at= split: body, "\n  --> ";
+  message= at[0];
+  file= "";
+  line= 0;
+  source= "";
+  parts= len: at;
+  if: parts > 1;
+    where= split: at[1], "\n   |  ";
+    loc= where[0];
+    wn= len: where;
+    if: wn > 1;
+      source= trim: where[1];
+    end:
+    cut= split: loc, ":";
+    n= len: cut;
+    if: n > 1;
+      num= cut[n - 1];
+      line= number: num;
+      front= slice: cut, 0, n - 1;
+      file= join: front, ":";
+    else;
+      file= loc;
+    end:
+  end:
+  info= error_code: message;
+  jc= json_text: info[0];
+  jm= json_text: message;
+  jf= json_text: file;
+  js= json_text: source;
+  jx= json_text: info[1];
+  out= "{\"error\":true,\"code\":" & jc & ",\"message\":" & jm & ",\"file\":" & jf;
+  out= out & ",\"line\":" & line & ",\"source\":" & js & ",\"fix\":" & jx & "}";
+  error: out;
+  return: none
+end:
+
 define: file_error, l, m;
   t= "";
   count= len: FLINES;
@@ -21,7 +122,7 @@ define: file_error, l, m;
   if: k < count;
     t= trim: FLINES[k];
   end:
-  error:; "error: " & m & "\n  --> " & FILE & ":" & l & "\n   |  " & t |;
+  report:; "error: " & m & "\n  --> " & FILE & ":" & l & "\n   |  " & t |;
   exit: 1;
   return: none
 end:

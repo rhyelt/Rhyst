@@ -613,12 +613,7 @@ define: call_args, nest;
   while: true;
     line= cur_line: |;
     e= expr: |;
-    if: not nest;
-      inner= has_call: e;
-      if: inner;
-        file_error: line - OFFSET, "a call inside the parameters needs :; instead of : (like  print:; add: 1, 2)";
-      end:
-    end:
+    // A call inside the parameters (p: add: 1, 2) takes everything after it: it is the last parameter. //
     push: a, e;
     flag_next= false;
     count= len: TK;

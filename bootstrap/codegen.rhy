@@ -69,7 +69,7 @@ end:
 
 define: die, l, m;
   where= location: l;
-  error:; "error: " & m & "\n  --> " & where |;
+  report:; "error: " & m & "\n  --> " & where |;
   exit: 1;
   return: none
 end:

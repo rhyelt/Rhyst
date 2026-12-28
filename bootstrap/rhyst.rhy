@@ -21,7 +21,7 @@ define: lower_case, s;
 end:
 
 define: quit, m;
-  error: m;
+  report: m;
   exit: 1;
   return: none
 end:
@@ -853,7 +853,7 @@ define: prove_all, files;
       end:
     end:
     if: message != none;
-      error:; "Rejected line " & shown & ", output: " & message & "\n  --> " & where[0] & ":" & shown & "\n   |  " & where[2] |;
+      report:; "Rejected line " & shown & ", output: " & message & "\n  --> " & where[0] & ":" & shown & "\n   |  " & where[2] |;
       rejected= rejected + 1;
     end:
     i= i + 1;
@@ -1599,6 +1599,24 @@ define: setup, given;
 end:
 
 define: cli, given;
+  // --json anywhere before the program's own arguments: errors (and check, symbols, test results) come out as JSON. //
+  want= env: "RHYST_JSON";
+  if: want != none and want != "0";
+    global JSON_MODE= true;
+  end:
+  kept= [];
+  past= false;
+  for: g, given;
+    if: g == "--json" and not past;
+      global JSON_MODE= true;
+    else;
+      push: kept, g;
+    end:
+    if: ends: g, ".rhy";
+      past= true;
+    end:
+  end:
+  given= kept;
   count= len: given;
   if: count == 0;
     print: HELP;
@@ -1662,6 +1680,9 @@ define: cli, given;
       return: code;
     elif: cmd == "check";
       compile: files, none;
+      if: JSON_MODE;
+        print: "{\"ok\":true}";
+      end:
       return: 0;
     elif: cmd == "proof";
       code= prove_child: files;
