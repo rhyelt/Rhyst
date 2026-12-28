@@ -326,3 +326,158 @@ define: fmt, given;
   end:
   return: 0
 end:
+
+// ---- rhyst run --timeout N --no-net: run a program with limits (Linux). ----
+// The program image is written to a memory file, the limits are put on this process (they stay through exec), and the process becomes the program. //
+SANDBOX_TIMEOUT= 0
+SANDBOX_NET= true
+
+// A NUL-ended copy of text in a bytes. //
+define: c_string, s;
+  b= bytes: s;
+  add_bytes: b, 0;
+  return: b
+end:
+
+// A seccomp filter that makes the network calls fail with EPERM. Everything else is allowed. //
+define: net_filter;
+  blocked= [41, 42, 43, 44, 45, 46, 47, 49, 50, 288];
+  n= len: blocked;
+  f= bytes: |;
+  // Only x86-64: any other kind of call is killed. //
+  add_int: f, 32, 2;
+  add_int: f, 0, 1;
+  add_int: f, 0, 1;
+  add_int: f, 4, 4;
+  add_int: f, 21, 2;
+  add_int: f, 1, 1;
+  add_int: f, 0, 1;
+  add_int: f, 3221225534, 4;
+  add_int: f, 6, 2;
+  add_int: f, 0, 1;
+  add_int: f, 0, 1;
+  add_int: f, 0, 4;
+  add_int: f, 32, 2;
+  add_int: f, 0, 1;
+  add_int: f, 0, 1;
+  add_int: f, 0, 4;
+  i= 0;
+  while: i < n;
+    add_int: f, 21, 2;
+    add_int: f, n - i, 1;
+    add_int: f, 0, 1;
+    add_int: f, blocked[i], 4;
+    i= i + 1;
+  end:
+  add_int: f, 6, 2;
+  add_int: f, 0, 1;
+  add_int: f, 0, 1;
+  add_int: f, 2147418112, 4;
+  add_int: f, 6, 2;
+  add_int: f, 0, 1;
+  add_int: f, 0, 1;
+  add_int: f, 327681, 4;
+  return: f
+end:
+
+// A list of strings as the C kind of array (pointers, ending in 0). Needs the strings' own bytes. //
+define: pointer_array, base, offsets;
+  b= bytes: |;
+  for: o, offsets;
+    add_int: b, base + o, 8;
+  end:
+  add_int: b, 0, 8;
+  return: b
+end:
+
+// Becomes the program. Gives only if something failed: the reason. //
+define: sandbox_exec, image, args, seconds, no_net;
+  name= c_string: "rhyst-program";
+  name_at= addr: name;
+  fd= sys: 319, name_at, 0;
+  if: fd < 0;
+    return: "no memory file (error " & fd & ")";
+  end:
+  total= len: image;
+  image_at= addr: image;
+  done= 0;
+  while: done < total;
+    w= sys: 1, fd, image_at + done, total - done;
+    if: w <= 0;
+      return: "can't write the program (error " & w & ")";
+    end:
+    done= done + w;
+  end:
+  // No new privileges: needed for the filter, and it stays. //
+  sys: 157, 38, 1, 0, 0, 0;
+  filter= none;
+  prog= none;
+  if: no_net;
+    filter= net_filter: |;
+    size= len: filter;
+    count= size / 8;
+    prog= bytes: |;
+    add_int: prog, count, 2;
+    add_int: prog, 0, 2;
+    add_int: prog, 0, 4;
+    filter_at= addr: filter;
+    add_int: prog, filter_at, 8;
+    prog_at= addr: prog;
+    got= sys: 317, 1, 0, prog_at, 0, 0;
+    if: got < 0;
+      return: "can't set the network filter (error " & got & ")";
+    end:
+  end:
+  timer= none;
+  if: seconds > 0;
+    timer= bytes: |;
+    add_int: timer, 0, 8;
+    add_int: timer, 0, 8;
+    add_int: timer, seconds, 8;
+    add_int: timer, 0, 8;
+    timer_at= addr: timer;
+    got= sys: 38, 0, timer_at, 0, 0, 0;
+    if: got < 0;
+      return: "can't set the timer (error " & got & ")";
+    end:
+  end:
+  // argv: the program's name, then its arguments. //
+  pool= bytes: |;
+  offsets= [];
+  names= ["rhyst-program"];
+  for: a, args;
+    push: names, a;
+  end:
+  for: n, names;
+    push: offsets, len: pool;
+    raw= bytes: n;
+    add_bytes: pool, raw;
+    add_bytes: pool, 0;
+  end:
+  pool_at= addr: pool;
+  argv= pointer_array: pool_at, offsets;
+  // envp: what this process was given. //
+  env_bytes= read_bytes: "/proc/self/environ";
+  env_offsets= [];
+  env_at= 0;
+  kind= type: env_bytes;
+  if: kind == "bytes";
+    m= len: env_bytes;
+    env_at= addr: env_bytes;
+    i= 0;
+    while: i < m;
+      push: env_offsets, i;
+      while: i < m and env_bytes[i] != 0;
+        i= i + 1;
+      end:
+      i= i + 1;
+    end:
+  end:
+  envp= pointer_array: env_at, env_offsets;
+  empty= c_string: "";
+  empty_at= addr: empty;
+  argv_at= addr: argv;
+  envp_at= addr: envp;
+  r= sys: 322, fd, empty_at, argv_at, envp_at, 4096;
+  return: "can't start the program (error " & r & ")"
+end:

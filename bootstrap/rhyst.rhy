@@ -1261,6 +1261,13 @@ end:
 
 define: execute, files, rest;
   image= compile: files, none;
+  if: SANDBOX_TIMEOUT > 0 or not SANDBOX_NET;
+    if: WINDOWS;
+      quit: "error: --timeout and --no-net need Linux";
+    end:
+    why= sandbox_exec: image, rest, SANDBOX_TIMEOUT, not SANDBOX_NET;
+    quit:; "error: can't run with limits: " & why |;
+  end:
   exe= temp_program: |;
   save: image, exe;
   code= run_program: exe, rest;
@@ -1694,9 +1701,23 @@ define: cli, given;
     if: count < 2;
       quit:; "error: missing file name\n\n" & HELP |;
     end:
-    // The .rhy files that follow the command are the program. What comes after them is for the program (run) or options (build). //
+    // Limits for run, before the files: --timeout seconds, --no-net. //
     files= [];
     i= 1;
+    while: i < count;
+      g= given[i];
+      if: g == "--no-net";
+        global SANDBOX_NET= false;
+        i= i + 1;
+      elif: g == "--timeout" and i + 1 < count;
+        t= number: given[i + 1];
+        global SANDBOX_TIMEOUT= t;
+        i= i + 2;
+      else;
+        break;
+      end:
+    end:
+    // The .rhy files that follow the command are the program. What comes after them is for the program (run) or options (build). //
     while: i < count;
       g= given[i];
       if: ends: g, ".rhy";

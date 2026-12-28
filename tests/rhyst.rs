@@ -1011,3 +1011,20 @@ fn agent_test_runner_json() {
     assert!(out.contains("FAIL a_test.rhy") && out.contains("ok   b_test.rhy"), "{out}");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn run_with_limits() {
+    if under_wine() || windows_compiler() { return }
+    let (dir, _) = scratch("limits");
+    fs::write(dir.join("loop.rhy"), "u: console\np: \"hi\"\nx= 0\nwhile: true;\n  x= x + 1;\nend:\n").unwrap();
+    let (ok, out, _) = run_in(&dir, None, &["run", "--timeout", "1", "loop.rhy"]);
+    assert!(!ok, "the timer must stop it");
+    assert_eq!(out, "hi\n");
+    fs::write(dir.join("net.rhy"), "u: console\nr= sys: 41, 2, 1, 0, 0, 0\np: r\n").unwrap();
+    let (ok, out, err) = run_in(&dir, None, &["run", "--no-net", "net.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "-1\n");
+    let (_, out, _) = run_in(&dir, None, &["run", "net.rhy"]);
+    assert_ne!(out, "-1\n");
+    fs::remove_dir_all(&dir).unwrap();
+}
