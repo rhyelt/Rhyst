@@ -403,6 +403,20 @@ define: load_file, file, mains;
       c= st[2];
       args= c[2];
       count= len: args;
+      // Declarations with the wrong number of names are a mistake in the header, not something to skip. //
+      want= none;
+      if: c[1] == "alias";
+        want= 2;
+      elif: c[1] == "ext";
+        want= 2;
+      elif: c[1] == "lnk";
+        want= 1;
+      elif: c[1] == "nat";
+        want= 4;
+      end:
+      if: want != none and count != want;
+        file_error:; st[1] - OFFSET, c[1] & ": takes " & want & " values, like  " & c[1] & ": name, ...  (found " & count & ")" |;
+      end:
       if: c[1] == "nat" and count == 4;
         declare_native: args[0][1], args[1][1], args[2][1], args[3][1];
         is_decl= true;

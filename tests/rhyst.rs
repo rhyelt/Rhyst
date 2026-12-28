@@ -1065,3 +1065,18 @@ fn help_agent_guide() {
     assert!(ok, "{err}");
     assert!(out.starts_with("# Rhyst for AI agents") && out.contains("rhyst check --json"), "{out}");
 }
+
+#[test]
+fn bytes_function_called_from_a_loop() {
+    // A loop in another function is optimized on its own: it must not try to inline a function that takes bytes.
+    let (dir, _) = scratch("bytesloop");
+    fs::write(dir.join("a.rhy"), "u: console, bytes\ndefine: g, b, n;\n  x= 0;\n  i= 0;\n  while: i < n;\n    x= x + b[i];\n    i= i + 1;\n  end:\n  return: x\nend:\ndefine: h, b, n;\n  t= 0;\n  j= 0;\n  while: j < 3;\n    t= t + g: b, n;\n    j= j + 1;\n  end:\n  return: t\nend:\nd= bytes: [1, 2, 3]\np: h: d, 3\n").unwrap();
+    let (ok, out, err) = run_in(&dir, None, &["run", "a.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "18\n");
+    fs::write(dir.join("b.rhy"), "alias:\nu: console\n").unwrap();
+    let (ok, _, err) = run_in(&dir, None, &["check", "b.rhy"]);
+    assert!(!ok);
+    assert!(err.contains("alias: takes 2 values"), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}

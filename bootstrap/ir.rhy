@@ -2981,7 +2981,8 @@ define: scan_expr, R, e, set;
       return: good;
     end:
   elif: k == "call";
-    if: INTS[e[1]] == true;
+    // A function that takes a byte buffer has no fast version to call. //
+    if: INTS[e[1]] == true and NOFAST[e[1]] != true;
       f= FUNCS[e[1]];
       want= len: f[1];
       got= len: e[2];

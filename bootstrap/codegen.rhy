@@ -1298,7 +1298,8 @@ define: binary, op, l, r;
   compares= code >= 6 and code <= 11;
   slow= [];
   done= none;
-  if: compares or code <= 2;
+  retry= [];
+  if: compares or code <= 4;
     add_hex: CODE, "4889c24821caf6c201";
     at= jcc: "84";
     push: slow, at;
@@ -1317,11 +1318,35 @@ define: binary, op, l, r;
       at= jcc: "80";
       push: slow, at;
       add_hex: CODE, "488d4201";
+    elif: code == 3 or code == 4;
+      // Whole numbers: the runtime's rule is x / y when it divides exactly (else a decimal), and the remainder with the sign of x. The originals are kept in r8 and r9 for the slow path. //
+      add_hex: CODE, "4989c04989c948d1f848d1f94885c9";
+      at= jcc: "84";
+      push: retry, at;
+      add_hex: CODE, "4883f9ff";
+      at= jcc: "84";
+      push: retry, at;
+      add_hex: CODE, "4899" & "48f7f9";
+      if: code == 4;
+        add_hex: CODE, "488d441201";
+      else;
+        add_hex: CODE, "4885d2";
+        at= jcc: "85";
+        push: retry, at;
+        add_hex: CODE, "488d440001";
+      end:
     else;
       cmov= ["44", "45", "4c", "4e", "4f", "4d"];
       add_hex:; CODE, "4839c8b804000000ba060000000f" & cmov[code - 6] & "c2" |;
     end:
     done= jmp: |;
+  end:
+  for: at, retry;
+    land: at;
+  end:
+  nretry= len: retry;
+  if: nretry > 0;
+    add_hex: CODE, "4c89c04c89c9";
   end:
   for: at, slow;
     land: at;
