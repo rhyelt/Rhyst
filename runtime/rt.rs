@@ -816,57 +816,6 @@ unsafe extern "sysv64" fn task_main(t: *mut Task) -> ! {
     loop {}
 }
 static mut ARGV: usize = 0;
-#[cfg(prof)]
-static mut HITS: [u32; 1 << 18] = [0; 1 << 18];
-#[cfg(prof)]
-static mut IN_RT: u32 = 0;
-#[cfg(prof)]
-static mut OPS: [u32; 1024] = [0; 1024];
-#[cfg(prof)]
-static mut RTH: [u32; 1 << 17] = [0; 1 << 17];
-#[cfg(prof)]
-static mut PAIRS: [(u64, u32); 8192] = [(0, 0); 8192];
-#[cfg(prof)]
-static mut CODE_LEN: usize = 0;
-#[cfg(prof)]
-global_asm!(".globl prof_restore", "prof_restore:", "mov eax, 15", "syscall");
-#[cfg(prof)]
-extern "C" { fn prof_restore(); }
-#[cfg(prof)]
-unsafe extern "C" fn prof_handler(_s: i32, _i: usize, uc: usize) {
-    let rip = *((uc + 168) as *const usize);
-    if rip >= 0x10000000 && rip < 0x10000000 + CODE_LEN { HITS[(rip - 0x10000000) >> 4] += 1 } else { IN_RT += 1; if rip >= 0x200000 && rip < 0x200000 + (1 << 21) {
-        RTH[(rip - 0x200000) >> 4] += 1;
-        let rsp = *((uc + 160) as *const usize);
-        let ret = *(rsp as *const usize);
-        let key = ((rip as u64) << 32) | (ret as u64 & 0xffffffff);
-        let mut h = (key.wrapping_mul(0x9E3779B97F4A7C15) >> 51) as usize;
-        loop { let e = &mut PAIRS[h]; if e.0 == key || e.0 == 0 { e.0 = key; e.1 += 1; break } h = (h + 1) & 8191 }
-    } }
-}
-#[cfg(prof)]
-unsafe fn prof_start() {
-    // struct sigaction: handler, flags (SA_SIGINFO | SA_RESTORER | SA_RESTART), restorer, mask
-    let sa = [prof_handler as usize, 0x4 | 0x04000000 | 0x10000000, prof_restore as usize, 0usize];
-    sys(13, 27, sa.as_ptr() as usize, 0, 8, 0, 0);
-    let it = [0usize, 400, 0, 400];
-    sys(38, 2, it.as_ptr() as usize, 0, 0, 0, 0);
-}
-#[cfg(prof)]
-unsafe fn prof_dump() {
-    let it = [0usize; 4];
-    sys(38, 2, it.as_ptr() as usize, 0, 0, 0, 0);
-    let mut o = alloc::string::String::new();
-    o.push_str(&alloc::format!("runtime {}\n", IN_RT));
-    for i in 0..1024 { if OPS[i] != 0 { o.push_str(&alloc::format!("o{} {}\n", i, OPS[i])) } }
-    for e in PAIRS.iter() { if e.0 != 0 { o.push_str(&alloc::format!("p{:x} {:x} {}\n", e.0 >> 32, e.0 & 0xffffffff, e.1)) } }
-    for i in 0..RTH.len() { if RTH[i] != 0 { o.push_str(&alloc::format!("r{:x} {}\n", (i << 4) + 0x200000, RTH[i])) } }
-    for i in 0..HITS.len() { if HITS[i] != 0 { o.push_str(&alloc::format!("{:x} {}\n", i << 4, HITS[i])) } }
-    let path = b"/tmp/rhyst-prof.txt\0";
-    let fd = sys(2, path.as_ptr() as usize, 0o1101, 0o644, 0, 0, 0);
-    out(fd as usize, o.as_bytes());
-    sys(3, fd as usize, 0, 0, 0, 0, 0);
-}
 #[cfg(not(windows))]
 #[no_mangle]
 unsafe extern "C" fn start_rs(sp: usize) -> ! {
@@ -880,8 +829,6 @@ unsafe extern "C" fn start_rs(sp: usize) -> ! {
     if t[3] != 0x5453594852 { die("no Rhyst program attached to this runtime") }
     let p = sys(9, 0x10000000, t[1] as usize, 5, 0x100002, fd as usize, t[0] as usize);
     if p != 0x10000000 { die("can't map program code") }
-    #[cfg(prof)]
-    { CODE_LEN = t[1] as usize; prof_start(); }
     run_program(t[2] as usize)
 }
 /// Where this thread's stack ends, which is as far as the collector may scan.
@@ -913,8 +860,6 @@ unsafe fn run_program(n: usize) -> ! {
         let ts = [0u64, 50_000_000];
         sys(202, &SEQ as *const _ as usize, 0, seq as usize, ts.as_ptr() as usize, 0, 0);
     }
-    #[cfg(prof)]
-    prof_dump();
     sys(231, 0, 0, 0, 0, 0, 0);
     loop {}
 }
@@ -1809,8 +1754,6 @@ unsafe fn random() -> u64 {
 }
 
 unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -> V {
-    #[cfg(prof)]
-    { OPS[op & 1023] += 1; }
     let mut few = [0 as V; 8];
     let many: Vec<V>;
     let a: &[V] = if n <= 8 {
@@ -2179,7 +2122,7 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
             if let Some(p) = a.first() { out(1, text(*p).as_bytes()) }
             match read_line() { Some(t) => c.str(&t), None => NONE }
         }
-        243 => { #[cfg(prof)] prof_dump(); sys(231, want_int(c, a[0]) as usize, 0, 0, 0, 0, 0); NONE }
+        243 => { sys(231, want_int(c, a[0]) as usize, 0, 0, 0, 0, 0); NONE }
         // ---- console ----
         280 | 281 => {
             let mut o = String::new();

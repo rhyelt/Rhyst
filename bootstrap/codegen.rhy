@@ -2076,9 +2076,11 @@ define: generate;
     FUNCS[f[0]]= f;
   end:
   check_spawns: |;
+  tt0= clock: |;
   if: OPTIMIZE;
     global INTS= infer: |;
   end:
+  tt1= clock: |;
   find_flagged: MAIN;
   for: f, FUNC_LIST;
     find_flagged: f[2];
@@ -2107,6 +2109,11 @@ define: generate;
         fast_function: f;
       end:
     end:
+  end:
+  tt2= clock: |;
+  want_time= env: "RHYST_TIME";
+  if: want_time != none;
+    error:; "infer " & tt1 - tt0 & " ms, functions " & tt2 - tt1 & " ms" |;
   end:
   // Small wrappers so built-ins can be the target of spawn: //
   wrapped= keys: STUBS;

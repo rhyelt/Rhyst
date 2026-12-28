@@ -1213,10 +1213,18 @@ define: compile, files, target;
     end:
   end:
   global CACHING= key != none;
+  timing= env: "RHYST_TIME";
+  t0= clock: |;
   load_program: files;
+  t1= clock: |;
   call_inits: |;
   prove_all: files;
+  t2= clock: |;
   image= build_image: target;
+  if: timing != none;
+    t3= clock: |;
+    error:; "load " & t1 - t0 & " ms, proofs " & t2 - t1 & " ms, code " & t3 - t2 & " ms" |;
+  end:
   if: key != none;
     cache_save: key, image;
   end:
