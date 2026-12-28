@@ -1129,3 +1129,24 @@ fn sort_and_reverse_change_the_list() {
     assert_eq!(out, "[1,2,3]\n[3,2,1]\ntrue\n[1,2][2,1]\n");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn json_runtime_errors_and_guards() {
+    if under_wine() || windows_compiler() { return }
+    let (dir, _) = scratch("jsonrun");
+    fs::write(dir.join("re.rhy"), "u: console\nl= [1]\np: \"start\"\np: l[5]\n").unwrap();
+    let (ok, out, err) = run_in(&dir, None, &["run", "re.rhy"]);
+    assert!(!ok && out == "start\n" && err.starts_with("error: index 5 is outside a list of 1 items\n  --> re.rhy:4"), "{err}");
+    let (ok, out, err) = run_in(&dir, None, &["--json", "run", "re.rhy"]);
+    assert!(!ok && out == "start\n", "{out}");
+    assert_eq!(err, "{\"error\":true,\"runtime\":true,\"message\":\"index 5 is outside a list of 1 items\",\"file\":\"re.rhy\",\"line\":4,\"source\":\"p: l[5]\"}\n");
+    // A value that contains itself can't be sent to a task (it used to crash), and repeat is not quadratic or unbounded.
+    fs::write(dir.join("cyc.rhy"), "u: console\nl= []\npush: l, l\nc= channel: |\nsend: c, l\n").unwrap();
+    let (ok, _, err) = run_in(&dir, None, &["run", "cyc.rhy"]);
+    assert!(!ok && err.contains("nested too deeply"), "{err}");
+    fs::write(dir.join("rep.rhy"), "u: console, text\nx= repeat: \"xyz\", 100000\np: len: x\ny= repeat: \"x\", 1000000000000\np: y\n").unwrap();
+    let (_, out, err) = run_in(&dir, None, &["run", "rep.rhy"]);
+    assert_eq!(out, "300000\n");
+    assert!(err.contains("longer than 1000000000"), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}

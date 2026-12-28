@@ -485,10 +485,18 @@ define: sandbox_exec, image, args, seconds, no_net;
   argv= pointer_array: pool_at, offsets;
   // envp: what this process was given. //
   env_bytes= read_bytes: "/proc/self/environ";
+  kind= type: env_bytes;
+  if: kind != "bytes";
+    env_bytes= bytes: |;
+  end:
+  // A run in JSON mode tells the program to report its errors as JSON too. //
+  if: JSON_MODE;
+    add_bytes: env_bytes, bytes: "RHYST_JSON=1";
+    add_bytes: env_bytes, 0;
+  end:
   env_offsets= [];
   env_at= 0;
-  kind= type: env_bytes;
-  if: kind == "bytes";
+  if: true;
     m= len: env_bytes;
     env_at= addr: env_bytes;
     i= 0;

@@ -37,6 +37,7 @@ p: list[0], map.a
 - Globals: inside a function write `global NAME= value`. Without `global` a name is local.
 - Reserved: `ext nat alias lnk` as names. `u:` `t:` `x:` `q:` are short forms of use/try/fail/requires only at the start of a statement.
 - Indexing past the end is an error with the line: `index 9 is outside 4 bytes`.
+- `rhyst --json run x.rhy` (Linux) prints a run-time error as JSON too: `{"error":true,"runtime":true,"message","file","line","source"}`. `sort:` and `reverse:` change the list you give them (and give it back). `split: s, ""` gives the characters.
 - Compact signs `@ ? ?? ## ~ ^ $` exist; prefer the long words (`define: if: for: end: return: global`), which `rhyst fmt` can format.
 
 ## Proofs (use them to state what the code must do)

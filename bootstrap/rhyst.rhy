@@ -1283,10 +1283,12 @@ end:
 
 define: execute, files, rest;
   image= compile: files, none;
-  if: SANDBOX_TIMEOUT > 0 or not SANDBOX_NET;
-    if: WINDOWS;
-      quit: "error: --timeout and --no-net need Linux";
-    end:
+  limited= SANDBOX_TIMEOUT > 0 or not SANDBOX_NET;
+  if: limited and WINDOWS;
+    quit: "error: --timeout and --no-net need Linux";
+  end:
+  // --json run: on Linux the program is started in place, so it can be told to report errors as JSON. //
+  if: limited or JSON_MODE and not WINDOWS;
     why= sandbox_exec: image, rest, SANDBOX_TIMEOUT, not SANDBOX_NET;
     quit:; "error: can't run with limits: " & why |;
   end:

@@ -49,6 +49,48 @@ fn die(msg: &str) -> ! {
     }
     loop {}
 }
+// RHYST_JSON=1 in the environment (set by `rhyst --json run`): a run-time error is one JSON line, like the compile errors.
+#[cfg(not(windows))]
+unsafe fn json_errors() -> bool {
+    let mut i = *(ARGV as *const usize) + 2;
+    loop {
+        let p = *(ARGV as *const usize).add(i) as *const u8;
+        if p.is_null() { return false }
+        let e = core::slice::from_raw_parts(p, strlen(p));
+        if e.len() > 11 && e.starts_with(b"RHYST_JSON=") && e != b"RHYST_JSON=0" { return true }
+        i += 1;
+    }
+}
+#[cfg(windows)]
+unsafe fn json_errors() -> bool { false }
+fn json_str(t: &str, o: &mut alloc::string::String) {
+    o.push('"');
+    for ch in t.chars() {
+        match ch {
+            '"' => o.push_str("\\\""), '\\' => o.push_str("\\\\"), '\n' => o.push_str("\\n"), '\t' => o.push_str("\\t"), '\r' => {}
+            c if (c as u32) < 0x20 => o.push_str(&alloc::format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+}
+// loc is "file:line" then a new line, three spaces, a bar, two spaces, and the source line.
+unsafe fn die_json(msg: &str, loc: Option<&str>) -> ! {
+    let mut o = alloc::string::String::from("{\"error\":true,\"runtime\":true,\"message\":");
+    json_str(msg, &mut o);
+    let (mut file, mut line, mut src) = ("", 0u64, "");
+    if let Some(l) = loc {
+        let (w, s) = l.split_once("\n   |  ").unwrap_or((l, ""));
+        src = s;
+        match w.rsplit_once(':') { Some((f, n)) => { file = f; line = n.parse().unwrap_or(0) } None => file = w }
+    }
+    o.push_str(",\"file\":"); json_str(file, &mut o);
+    o.push_str(&alloc::format!(",\"line\":{},\"source\":", line)); json_str(src.trim(), &mut o);
+    o.push_str("}\n");
+    out(2, o.as_bytes());
+    sys(231, 1, 0, 0, 0, 0, 0);
+    loop {}
+}
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! { die("internal runtime error") }
 #[no_mangle] pub extern "C" fn rust_eh_personality() {}
@@ -397,6 +439,7 @@ impl Ctx {
     unsafe fn err(&self, msg: &str) -> ! {
         // Which error is reported is decided by rerunning the loop in order.
         if self.speculating != 0 { give_up(self.speculating) }
+        if json_errors() { die_json(msg, if self.loc != 0 { Some(s(self.loc)) } else { None }) }
         if self.loc != 0 { die(&format!("{}\n  --> {}", msg, s(self.loc))) }
         die(msg)
     }
@@ -710,7 +753,10 @@ fn wake() {
     SEQ.fetch_add(1, SeqCst);
     unsafe { sys(202, &SEQ as *const _ as usize, 1, i32::MAX as usize, 0, 0, 0); }
 }
-unsafe fn pack(c: &Ctx, v: V, o: &mut Vec<u8>) {
+unsafe fn pack(c: &Ctx, v: V, o: &mut Vec<u8>) { pack_in(c, v, o, 0) }
+// A value that contains itself (or is nested absurdly deep) would run the stack out: say so instead.
+unsafe fn pack_in(c: &Ctx, v: V, o: &mut Vec<u8>, depth: usize) {
+    if depth > 20000 { c.err("this value is nested too deeply to send to another task (does it contain itself?)") }
     let k = kind(v);
     o.push(k as u8);
     match k {
@@ -719,10 +765,10 @@ unsafe fn pack(c: &Ctx, v: V, o: &mut Vec<u8>) {
         DEC => for i in 0..3 { o.extend_from_slice(&w(v, i).to_le_bytes()) },
         CHAN => o.extend_from_slice(&w(v, 0).to_le_bytes()),
         BYTES => { o.push(w(v, 3) as u8); o.extend_from_slice(&w(v, 0).to_le_bytes()); o.extend_from_slice(raw(v)) }
-        LIST => { o.push(w(v, 3) as u8); o.extend_from_slice(&w(v, 0).to_le_bytes()); for x in items(v) { pack(c, *x, o) } }
-        MAP => { o.push(w(v, 3) as u8); pack(c, w(v, 0), o); pack(c, w(v, 1), o) }
-        REC => for i in 0..3 { pack(c, w(v, i), o) },
-        FAIL => pack(c, w(v, 0), o),
+        LIST => { o.push(w(v, 3) as u8); o.extend_from_slice(&w(v, 0).to_le_bytes()); for x in items(v) { pack_in(c, *x, o, depth + 1) } }
+        MAP => { o.push(w(v, 3) as u8); pack_in(c, w(v, 0), o, depth + 1); pack_in(c, w(v, 1), o, depth + 1) }
+        REC => for i in 0..3 { pack_in(c, w(v, i), o, depth + 1) },
+        FAIL => pack_in(c, w(v, 0), o, depth + 1),
         _ => c.err("this value can't be sent to another task"),
     }
 }

@@ -1,7 +1,25 @@
 // text: code. The names and how to use them are in text.rhh. //
 @ repeat, s, n;
+? n < 0;
+  x: "repeat: the count must be 0 or more";
+~
+size= len: s;
+total= size * n;
+? total > 1000000000;
+  x: "repeat: the text would be longer than 1000000000 characters";
+~
 out= "";
-## i, 1..n;
-  out= out & s;
+piece= s;
+k= n;
+# k > 0;
+  r= k % 2;
+  ? r == 1;
+    out= out & piece;
+  ~
+  k= k - r;
+  k= k / 2;
+  ? k > 0;
+    piece= piece & piece;
+  ~
 ~
 ^ out
