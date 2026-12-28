@@ -1,5 +1,5 @@
 name: Release
-# Pushing a tag like v0.5.0 builds the one-file installs and attaches them to a release.
+# Pushing a tag like v0.5.1 builds the one-file installs and attaches them to a release.
 on:
   push:
     tags: ['v*']
