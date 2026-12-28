@@ -1,0 +1,4 @@
+// test: use: test. For files named x_test.rhy, run with: rhyst test [dir]   (rhyst test --json gives one JSON result per file)
+// check: ok, name -> counts a pass or a failure; a failure prints  FAIL name
+// same: got, want, name -> check that got == want; a failure prints both values
+// finish -> prints the totals and exits with 1 if anything failed. Call it last.

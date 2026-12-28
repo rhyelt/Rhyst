@@ -1495,6 +1495,7 @@ define: run_tests, dir;
   names= list_folder: dir;
   count= 0;
   failed= 0;
+  results= [];
   for: name, names;
     is_test= ends: name, "_test.rhy";
     if: is_test;
@@ -1504,16 +1505,33 @@ define: run_tests, dir;
         path= name;
       end:
       // A separate process, so one file's program state can't reach the next. //
-      code= run_program: ME, "run", path;
-      if: code == 0;
-        print:; "ok   " & path |;
+      if: JSON_MODE;
+        r= run_command: ME, "run", path;
+        good= r.code == 0;
+        entry= {file: path, ok: good, code: r.code, output: r.output, error: r.error};
+        push: results, entry;
+        code= r.code;
       else;
-        print:; "FAIL " & path |;
+        code= run_program: ME, "run", path;
+      end:
+      if: code != 0;
         failed= failed + 1;
+      end:
+      if: not JSON_MODE;
+        if: code == 0;
+          print:; "ok   " & path |;
+        else;
+          print:; "FAIL " & path |;
+        end:
       end:
     end:
   end:
-  print:; "" & count & " test file(s), " & failed & " failed" |;
+  if: JSON_MODE;
+    out= {tests: results, passed: count - failed, failed: failed};
+    show_json: out;
+  else;
+    print:; "" & count & " test file(s), " & failed & " failed" |;
+  end:
   if: failed > 0;
     return: 1;
   end:

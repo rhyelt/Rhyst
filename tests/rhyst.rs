@@ -997,3 +997,17 @@ fn agent_fmt_symbols_doc() {
     assert!(out.contains("\"did_you_mean\":\"split\""), "{out}");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn agent_test_runner_json() {
+    let (dir, _) = scratch("agenttests");
+    fs::write(dir.join("a_test.rhy"), "u: console, test\nx= 2 + 2\nsame: x, 4, \"add\"\nsame: x, 5, \"wrong\"\nfinish: |\n").unwrap();
+    fs::write(dir.join("b_test.rhy"), "u: console, test\ncheck: true, \"ok\"\nfinish: |\n").unwrap();
+    let (ok, out, _) = run_in(&dir, None, &["test", "--json", "."]);
+    assert!(!ok);
+    assert!(out.contains("\"passed\":1,\"failed\":1") && out.contains("FAIL wrong: got 4, want 5"), "{out}");
+    let (ok, out, _) = run_in(&dir, None, &["test", "."]);
+    assert!(!ok);
+    assert!(out.contains("FAIL a_test.rhy") && out.contains("ok   b_test.rhy"), "{out}");
+    fs::remove_dir_all(&dir).unwrap();
+}

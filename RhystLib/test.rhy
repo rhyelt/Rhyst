@@ -1,0 +1,32 @@
+// test: code. How to use it is in test.rhh. //
+use: console
+use: system
+TESTS= 0
+FAILS= 0
+
+define: check, ok, name;
+  global TESTS= TESTS + 1;
+  if: not ok;
+    global FAILS= FAILS + 1;
+    print:; "FAIL " & name |;
+  end:
+  return: ok
+end:
+
+define: same, got, want, name;
+  ok= got == want;
+  global TESTS= TESTS + 1;
+  if: not ok;
+    global FAILS= FAILS + 1;
+    print:; "FAIL " & name & ": got " & got & ", want " & want |;
+  end:
+  return: ok
+end:
+
+define: finish;
+  print:; "" & TESTS & " checks, " & FAILS & " failed" |;
+  if: FAILS > 0;
+    exit: 1;
+  end:
+  return: none
+end:
