@@ -1978,7 +1978,9 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
         143 => {
             let (t, sep) = (st(c, a[0]), st(c, a[1]));
             let l = c.list(&[]);
-            for part in t.split(sep) { let v = c.str(part); c.push(l, v) }
+            // An empty separator splits into characters (Rust's split would also give an empty text at each end).
+            if sep.is_empty() { for ch in t.chars() { let v = c.str(ch.encode_utf8(&mut [0; 4])); c.push(l, v) } }
+            else { for part in t.split(sep) { let v = c.str(part); c.push(l, v) } }
             l
         }
         144 => {
@@ -2001,12 +2003,18 @@ unsafe extern "sysv64" fn rt(c: &mut Ctx, op: usize, argp: *const V, n: usize) -
             }
         }
         // ---- list ----
+        // sort and reverse change the list they are given and give it back; a cst list can't change, so it gets a changed copy.
         160 => {
-            let mut v: Vec<V> = items(want(c, a[0], LIST, "a list")).to_vec();
+            let l = want(c, a[0], LIST, "a list");
+            let mut v: Vec<V> = items(l).to_vec();
             v.sort_by(|x, y| compare(c, *x, *y));
-            c.list(&v)
+            if is_frozen(l) { c.list(&v) } else { for (i, x) in v.iter().enumerate() { setw(w(l, 2), i, *x) } l }
         }
-        161 => { let mut v: Vec<V> = items(want(c, a[0], LIST, "a list")).to_vec(); v.reverse(); c.list(&v) }
+        161 => {
+            let l = want(c, a[0], LIST, "a list");
+            let mut v: Vec<V> = items(l).to_vec(); v.reverse();
+            if is_frozen(l) { c.list(&v) } else { for (i, x) in v.iter().enumerate() { setw(w(l, 2), i, *x) } l }
+        }
         162 => {
             let (from, to) = (want_int(c, a[0]), want_int(c, a[1]));
             if to as i128 - from as i128 >= 100_000_000 {

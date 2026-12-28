@@ -1109,3 +1109,23 @@ fn mcp_and_cli_reject_bad_input_cleanly() {
     assert!(out.contains("-32700") && out.contains("-32600") && out.contains("unknown tool nope") && out.lines().last().unwrap().contains("\"id\":3,\"result\":{}"), "{out}");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn split_by_empty_text_gives_characters() {
+    let (dir, _) = scratch("splitempty");
+    fs::write(dir.join("a.rhy"), "u: console, text, json\np: to_json: split: \"aé😀\", \"\"\nx= split: \"\", \"\"\np: len: x\n").unwrap();
+    let (ok, out, err) = run_in(&dir, None, &["run", "a.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "[\"a\",\"é\",\"😀\"]\n0\n");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn sort_and_reverse_change_the_list() {
+    let (dir, _) = scratch("sortinplace");
+    fs::write(dir.join("a.rhy"), "u: console, list, json\nl= [3, 1, 2]\nsort: l\na= to_json: l\np: a\nreverse: l\na= to_json: l\np: a\nm= [5, 4]\nn= sort: m\np: m == n\nk= [2, 1] , cst\nj= sort: k\na= to_json: j\nb= to_json: k\np: a, b\n").unwrap();
+    let (ok, out, err) = run_in(&dir, None, &["run", "a.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "[1,2,3]\n[3,2,1]\ntrue\n[1,2][2,1]\n");
+    fs::remove_dir_all(&dir).unwrap();
+}

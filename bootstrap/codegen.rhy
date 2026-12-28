@@ -74,9 +74,22 @@ define: die, l, m;
   return: none
 end:
 
+// The characters of a text with an empty text at each end (the edit distance below counts from 1). //
+define: padded_chars, s;
+  parts= split: s, "";
+  out= [""];
+  for: ch, parts;
+    if: ch != "";
+      push: out, ch;
+    end:
+  end:
+  push: out, "";
+  return: out
+end:
+
 define: distance_within, name, c, allowed;
-  a= split: name, "";
-  b= split: c, "";
+  a= padded_chars: name;
+  b= padded_chars: c;
   na= len: a;
   na= na - 2;
   nb= len: b;

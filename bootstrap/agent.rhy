@@ -185,6 +185,33 @@ define: starts_any, t, words;
   return: false
 end:
 
+// What a line does to the block depth, read from its tokens: [shown one step out (end, elif, else), blocks opened minus blocks closed]. A line like  if: x; p: 1; end:  opens and closes in one line. //
+define: line_shape, t;
+  toks= lex: t;
+  opens= 0;
+  closes= 0;
+  for: k, toks;
+    if: k[0] == "call";
+      w= k[1];
+      if: w == "define" or w == "if" or w == "while" or w == "for";
+        opens= opens + 1;
+      elif: w == "end";
+        closes= closes + 1;
+      end:
+    end:
+  end:
+  first= toks[0];
+  out_one= false;
+  if: first[0] == "call" and first[1] == "end";
+    out_one= true;
+  elif: first[0] == "call" and first[1] == "elif";
+    out_one= true;
+  elif: first[1] == "else";
+    out_one= true;
+  end:
+  return: [out_one, opens - closes]
+end:
+
 // The same program with the usual layout: two spaces for every block, no blanks at the ends of lines, one newline at the end. //
 define: format_text, src;
   all= split: src, "\n";
@@ -200,8 +227,6 @@ define: format_text, src;
       return: src;
     end:
   end:
-  openers= ["define:", "if:", "while:", "for:"];
-  middles= ["elif:", "else"];
   for: raw, all;
     t= trim: raw;
     if: open > 0;
@@ -212,20 +237,13 @@ define: format_text, src;
     elif: t == "";
       push: out, "";
     else;
+      shape= line_shape: t;
       here= level;
-      is_end= starts: t, "end:";
-      is_mid= starts_any: t, middles;
-      if: is_end;
-        level= level - 1;
-        here= level;
-      elif: is_mid;
+      if: shape[0];
         here= level - 1;
       end:
       if: here < 0;
         here= 0;
-      end:
-      if: level < 0;
-        level= 0;
       end:
       pad= "";
       k= 0;
@@ -234,9 +252,9 @@ define: format_text, src;
         k= k + 1;
       end:
       push: out, pad & t;
-      opener= starts_any: t, openers;
-      if: opener;
-        level= level + 1;
+      level= level + shape[1];
+      if: level < 0;
+        level= 0;
       end:
       open= bracket_change: t;
       if: open < 0;
@@ -308,6 +326,7 @@ define: fmt, given;
     global FILE= path;
     global FLINES= split: src, "\n";
     global OFFSET= 0;
+    checked= lex: src;
     neat= format_text: src;
     if: neat != src;
       safe= same_tokens: src, neat;
