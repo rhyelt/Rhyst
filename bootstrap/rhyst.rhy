@@ -9,6 +9,7 @@ use: random
 use: time
 use: ./codegen.rhy
 use: ./link.rhy
+use: ./agent.rhy
 
 VERSION= "0.5.1", cst
 ME= self_path: |
@@ -1638,6 +1639,28 @@ define: cli, given;
     return: code;
   elif: cmd == "header";
     code= header: given;
+    return: code;
+  elif: cmd == "fmt";
+    code= fmt: given;
+    return: code;
+  elif: cmd == "doc";
+    if: count < 2;
+      quit: "error: doc needs a name, like  rhyst doc split";
+    end:
+    code= doc: given[1];
+    return: code;
+  elif: cmd == "symbols";
+    files= [];
+    names= slice: given, 1, count;
+    for: g, names;
+      c= clean: g;
+      push: files, c;
+    end:
+    have= len: files;
+    if: have == 0;
+      quit: "error: symbols needs a .rhy file";
+    end:
+    code= symbols: files;
     return: code;
   elif: cmd == "bundle";
     code= bundle: given;

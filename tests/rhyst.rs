@@ -972,3 +972,28 @@ fn agent_json_errors_and_nesting() {
     assert_eq!(out, "5\n2\n");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn agent_fmt_symbols_doc() {
+    let (dir, _) = scratch("agentcmds");
+    fs::write(dir.join("f.rhy"), "u: console\ndefine: f, x;\n    if: x > 1;\n  p: \"a\";\n      else;\n   p: \"b\";\n  end:\n    return: x   \nend:\nf: 2\n").unwrap();
+    let (ok, _, _) = run_in(&dir, None, &["fmt", "--check", "f.rhy"]);
+    assert!(!ok, "fmt --check must fail on an untidy file");
+    let (ok, _, err) = run_in(&dir, None, &["fmt", "f.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(fs::read_to_string(dir.join("f.rhy")).unwrap(), "u: console\ndefine: f, x;\n  if: x > 1;\n    p: \"a\";\n  else;\n    p: \"b\";\n  end:\n  return: x\nend:\nf: 2\n");
+    let (ok, _, _) = run_in(&dir, None, &["fmt", "--check", "f.rhy"]);
+    assert!(ok, "a formatted file is stable");
+    let (ok, out, err) = run_in(&dir, None, &["run", "f.rhy"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "a\n");
+    let (ok, out, err) = run_in(&dir, None, &["symbols", "f.rhy"]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with("{\"functions\":[{\"name\":\"f\",\"params\":[\"x\"]") && out.contains("\"line\":2"), "{out}");
+    let (ok, out, err) = run_in(&dir, None, &["doc", "sw"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("\"name\":\"starts\"") && out.contains("\"min\":2"), "{out}");
+    let (_, out, _) = run_in(&dir, None, &["doc", "spliit"]);
+    assert!(out.contains("\"did_you_mean\":\"split\""), "{out}");
+    fs::remove_dir_all(&dir).unwrap();
+}

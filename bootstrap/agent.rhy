@@ -1,0 +1,328 @@
+// Commands that help programs (and AI agents) work with Rhyst code: symbols, doc, fmt. Output is JSON when --json is given. //
+use: json
+
+define: show_json, v;
+  t= to_json: v;
+  print: t;
+  return: none
+end:
+
+// rhyst symbols a.rhy [b.rhy ...]: the functions and structs the files define, with their parameters and place. //
+define: symbols, files;
+  load_program: files;
+  lib= lib_dir: |;
+  funcs= [];
+  for: f, FUNC_LIST;
+    where= LINES[f[3] - 1];
+    file= where[0];
+    inside= starts: file, lib;
+    if: not inside;
+      m= {name: f[0], params: f[1], file: file, line: where[1]};
+      push: funcs, m;
+    end:
+  end:
+  structs= keys: STRUCTS;
+  out= {functions: funcs, structs: structs};
+  show_json: out;
+  return: 0
+end:
+
+// What a header says about a name: [library, usage lines, min, max] for every header that mentions it. //
+define: doc_in, stem, text, name, known;
+  usage= [];
+  least= none;
+  most= none;
+  for: l, split: text, "\n";
+    t= trim: l;
+    natl= starts: t, "nat: ";
+    if: natl;
+      size= len: t;
+      rest= slice: t, 5, size;
+      cut= split: rest, ",";
+      first= trim: cut[0];
+      push: known, first;
+      if: first == name;
+        least= number: trim: cut[2];
+        most= number: trim: cut[3];
+      end:
+    end:
+    comment= starts: t, "//";
+    if: comment;
+      mentions= contains: t, name;
+      if: mentions;
+        push: usage, t;
+      end:
+    end:
+  end:
+  return: [stem, usage, least, most]
+end:
+
+// rhyst doc name: where a library function lives, how it is used and how many arguments it takes. //
+define: doc, name;
+  lib= lib_dir: |;
+  files= list_folder: lib;
+  known= [];
+  headers= [];
+  for: file, files;
+    isheader= ends: file, ".rhh";
+    if: isheader;
+      data= read: lib & file;
+      push: headers, [file, data];
+    end:
+  end:
+  // A short name stands for a longer one: find what name is an alias of. //
+  target= name;
+  head= "alias: " & name & ", ";
+  hs= len: head;
+  for: h, headers;
+    for: l, split: h[1], "\n";
+      t= trim: l;
+      is_alias= starts: t, head;
+      if: is_alias;
+        size= len: t;
+        rest= slice: t, hs, size;
+        target= trim: rest;
+      end:
+    end:
+  end:
+  found= [];
+  for: h, headers;
+    stem= replace: h[0], ".rhh", "";
+    got= doc_in: stem, h[1], target, known;
+    has_nat= got[2] != none;
+    mentions= len: got[1];
+    if: has_nat or mentions > 0 and h[0] != "librhy.rhh";
+      m= {library: got[0], name: target, usage: got[1], min: got[2], max: got[3]};
+      push: found, m;
+    end:
+  end:
+  out= {name: name, found: found};
+  nfound= len: found;
+  if: nfound == 0;
+    near= closest: name, known;
+    out= {name: name, found: found, did_you_mean: near};
+  end:
+  show_json: out;
+  return: 0
+end:
+
+// How many brackets a line leaves open: [ and { count up, ] and } count down. Text and comments are skipped. //
+define: bracket_change, line;
+  chars= split: line, "";
+  n= len: chars;
+  i= 0;
+  net= 0;
+  while: i < n;
+    c= chars[i];
+    nextc= "";
+    if: i + 1 < n;
+      nextc= chars[i + 1];
+    end:
+    if: c == "\"";
+      i= i + 1;
+      while: i < n;
+        d= chars[i];
+        if: d == "\\";
+          i= i + 1;
+        elif: d == "\"";
+          break;
+        end:
+        i= i + 1;
+      end:
+    elif: c == "/" and nextc == "/";
+      i= i + 2;
+      while: i < n;
+        d= chars[i];
+        e= "";
+        if: i + 1 < n;
+          e= chars[i + 1];
+        end:
+        if: d == "/" and e == "/";
+          i= i + 1;
+          break;
+        end:
+        i= i + 1;
+      end:
+    elif: c == "[" or c == "{";
+      net= net + 1;
+    elif: c == "]" or c == "}";
+      net= net - 1;
+    end:
+    i= i + 1;
+  end:
+  return: net
+end:
+
+// Without blanks at the end. //
+define: strip_end, s;
+  t= s;
+  while: true;
+    size= len: t;
+    if: size == 0;
+      break;
+    end:
+    last= t[size - 1];
+    if: last == " " or last == "\t" or last == "\r";
+      t= slice: t, 0, size - 1;
+    else;
+      break;
+    end:
+  end:
+  return: t
+end:
+
+define: starts_any, t, words;
+  for: w, words;
+    yes= starts: t, w;
+    if: yes;
+      return: true;
+    end:
+  end:
+  return: false
+end:
+
+// The same program with the usual layout: two spaces for every block, no blanks at the ends of lines, one newline at the end. //
+define: format_text, src;
+  all= split: src, "\n";
+  out= [];
+  level= 0;
+  open= 0;
+  // The compact spellings (@ ? ## ~ ^) end blocks differently: files that use them are left as they are. //
+  sigils= ["@ ", "? ", "?? ", "?!", "# ", "## ", "~", "^ ", "$"];
+  for: raw, all;
+    t= trim: raw;
+    compact= starts_any: t, sigils;
+    if: compact;
+      return: src;
+    end:
+  end:
+  openers= ["define:", "if:", "while:", "for:"];
+  middles= ["elif:", "else"];
+  for: raw, all;
+    t= trim: raw;
+    if: open > 0;
+      // Inside a multi-line list or map: the layout is the writer's own. //
+      push: out, strip_end: raw;
+      more= bracket_change: t;
+      open= open + more;
+    elif: t == "";
+      push: out, "";
+    else;
+      here= level;
+      is_end= starts: t, "end:";
+      is_mid= starts_any: t, middles;
+      if: is_end;
+        level= level - 1;
+        here= level;
+      elif: is_mid;
+        here= level - 1;
+      end:
+      if: here < 0;
+        here= 0;
+      end:
+      if: level < 0;
+        level= 0;
+      end:
+      pad= "";
+      k= 0;
+      while: k < here;
+        pad= pad & "  ";
+        k= k + 1;
+      end:
+      push: out, pad & t;
+      opener= starts_any: t, openers;
+      if: opener;
+        level= level + 1;
+      end:
+      open= bracket_change: t;
+      if: open < 0;
+        open= 0;
+      end:
+    end:
+  end:
+  while: true;
+    n= len: out;
+    if: n == 0;
+      break;
+    end:
+    if: out[n - 1] == "";
+      pop: out;
+    else;
+      break;
+    end:
+  end:
+  text= join: out, "\n";
+  return: text & "\n"
+end:
+
+// True when two sources make the same tokens, so formatting did not change what the program means. //
+define: same_tokens, a, b;
+  ta= lex: a;
+  tb= lex: b;
+  na= len: ta;
+  nb= len: tb;
+  if: na != nb;
+    return: false;
+  end:
+  i= 0;
+  while: i < na;
+    x= ta[i];
+    y= tb[i];
+    if: x[0] != y[0] or x[1] != y[1];
+      return: false;
+    end:
+    i= i + 1;
+  end:
+  return: true
+end:
+
+// rhyst fmt a.rhy [--check]: rewrites the file with the usual layout. With --check it only says whether it would change. //
+define: fmt, given;
+  check= false;
+  files= [];
+  total= len: given;
+  rest= slice: given, 1, total;
+  for: g, rest;
+    if: g == "--check";
+      check= true;
+    else;
+      push: files, g;
+    end:
+  end:
+  changed= [];
+  for: f, files;
+    path= clean: f;
+    src= read: path;
+    kind= type: src;
+    if: kind == "fail";
+      quit:; "error: can't read " & path |;
+    end:
+    global FILE= path;
+    global FLINES= split: src, "\n";
+    global OFFSET= 0;
+    neat= format_text: src;
+    if: neat != src;
+      safe= same_tokens: src, neat;
+      if: not safe;
+        quit:; "error: fmt would change the meaning of " & path & ", so it left the file alone (it handles the long form with end:)" |;
+      end:
+      push: changed, path;
+      if: not check;
+        write: path, neat;
+      end:
+    end:
+  end:
+  if: JSON_MODE;
+    out= {changed: changed, check: check};
+    show_json: out;
+  else;
+    for: c, changed;
+      print: c;
+    end:
+  end:
+  nchanged= len: changed;
+  if: check and nchanged > 0;
+    return: 1;
+  end:
+  return: 0
+end:
