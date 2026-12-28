@@ -1145,8 +1145,7 @@ fn json_runtime_errors_and_guards() {
     let (ok, _, err) = run_in(&dir, None, &["run", "cyc.rhy"]);
     assert!(!ok && err.contains("nested too deeply"), "{err}");
     fs::write(dir.join("rep.rhy"), "u: console, text\nx= repeat: \"xyz\", 100000\np: len: x\ny= repeat: \"x\", 1000000000000\np: y\n").unwrap();
-    let (_, out, err) = run_in(&dir, None, &["run", "rep.rhy"]);
-    assert_eq!(out, "300000\n");
-    assert!(err.contains("longer than 1000000000"), "{err}");
+    let (_, out, _) = run_in(&dir, None, &["run", "rep.rhy"]);
+    assert_eq!(out, "300000\nfail: repeat: the text would be longer than 1000000000 characters\n");
     fs::remove_dir_all(&dir).unwrap();
 }
