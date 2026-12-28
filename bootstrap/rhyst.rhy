@@ -14,7 +14,7 @@ use: ./agent.rhy
 VERSION= "0.5.1", cst
 ME= self_path: |
 WINDOWS= ends:; lower_case: ME | , ".exe" |
-HELP= "rhyst - the Rhyst compiler\n\n  rhyst run a.rhy [b.rhy ...] [args]          build and run; several files make one program\n  rhyst build a.rhy [b.rhy ...] [x.rho x.rha ...] [-o name] [-f elf64|exe64|rho|rha]  (-rho, -elf64 ... are short)\n  rhyst check a.rhy                          errors and proofs only\n  rhyst header out.rhh top.txt a.rhy ...     write the header of an archive\n  rhyst new myapp                            create a new project folder\n  rhyst test [dir]                           run every *_test.rhy\n  rhyst bench a.rhy                          time the program\n  rhyst setup [folder]                       install RhystLib (libraries and guides)\n  rhyst bundle out [compiler]                a copy of the compiler with RhystLib inside: one file is the whole install\n  rhyst libdir | version | help\n\nAI agents: read READ.md and SYNTAX.md in RhystLib (rhyst libdir)."
+HELP= "rhyst - the Rhyst compiler\n\n  rhyst run a.rhy [b.rhy ...] [args]          build and run; several files make one program\n  rhyst build a.rhy [b.rhy ...] [x.rho x.rha ...] [-o name] [-f elf64|exe64|rho|rha]  (-rho, -elf64 ... are short)\n  rhyst check a.rhy                          errors and proofs only\n  rhyst header out.rhh top.txt a.rhy ...     write the header of an archive\n  rhyst new myapp                            create a new project folder\n  rhyst test [dir]                           run every *_test.rhy\n  rhyst bench a.rhy                          time the program\n  rhyst setup [folder]                       install RhystLib (libraries and guides)\n  rhyst bundle out [compiler]                a copy of the compiler with RhystLib inside: one file is the whole install\n  rhyst check --json a.rhy | symbols a.rhy | doc name | fmt [--check] a.rhy | test --json [dir] | mcp\n  rhyst run [--timeout N] [--no-net] a.rhy   run with a time limit and no network (Linux)\n  rhyst libdir | version | help [--agent]\n\nAI agents: rhyst help --agent  (short guide), rhyst check --json, symbols, doc, fmt, test --json, mcp."
 
 define: lower_case, s;
   t= replace: s, ".EXE", ".exe";
@@ -1649,6 +1649,16 @@ define: cli, given;
     return: 0;
   end:
   cmd= given[0];
+  if: cmd == "help" and count > 1 and given[1] == "--agent";
+    d= lib_dir: |;
+    guide= read: d & "AGENT.md";
+    kind= type: guide;
+    if: kind == "fail";
+      quit: "error: AGENT.md is not in the RhystLib folder: run  rhyst setup";
+    end:
+    print: guide;
+    return: 0;
+  end:
   if: cmd == "help";
     print: HELP;
     return: 0;

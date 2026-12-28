@@ -1,0 +1,14 @@
+# Rhyst
+
+> A small compiled language that writes x86-64 machine code directly (no LLVM, C or assembler). The compiler is written in Rhyst. One file installs everything.
+
+Start here:
+- [AI agent guide](RhystLib/AGENT.md): the loop, the 10-line syntax, common mistakes, proofs, tests, error codes (also `rhyst help --agent`)
+- [Syntax](RhystLib/SYNTAX.md): the whole language
+- [Libraries](RhystLib/READ.md): what each library gives
+
+Tools for agents (every command takes --json for machine-readable output):
+- `rhyst check --json x.rhy`: errors with stable codes (E010...), line, source and a suggested fix
+- `rhyst run --timeout 10 --no-net x.rhy`: run with limits (Linux)
+- `rhyst symbols x.rhy`, `rhyst doc name`, `rhyst fmt [--check] x.rhy`, `rhyst test --json [dir]`
+- `rhyst mcp`: all of the above as MCP tools over stdio (rhyst_check, rhyst_run, rhyst_symbols, rhyst_doc, rhyst_fmt, rhyst_test)

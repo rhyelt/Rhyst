@@ -1057,3 +1057,11 @@ fn mcp_server_tools() {
     assert!(lines[4].contains("-32601"), "{out}");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn help_agent_guide() {
+    let lib = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("RhystLib");
+    let (ok, out, err) = run_in(&lib, Some(&lib), &["help", "--agent"]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with("# Rhyst for AI agents") && out.contains("rhyst check --json"), "{out}");
+}

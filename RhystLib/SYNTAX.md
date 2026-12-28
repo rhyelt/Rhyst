@@ -112,7 +112,7 @@ p: "total: " & 2 + 3
 
 ## Calling functions
 
-`name: a, b, c`. Parameters end at `|`, `;` or the end of the line. If a parameter contains a call, the outer call takes `:;`.
+`name: a, b, c`. Parameters end at `|`, `;` or the end of the line. A call that is the last parameter needs nothing special and takes the rest of the line: `p: mx: 3, mn: 9, 5` is `p: (mx: 3, (mn: 9, 5))`. If a call is not last, the outer call takes `:;` and the parameters end at `|`. Careful in conditions: `if: len: x == 0` is `len: (x == 0)`; put the call in a variable first.
 A `|` closes the innermost open call, so the outer call can go on. A call with no parameters needs `|` unless it ends the line.
 
 ```rhyst
