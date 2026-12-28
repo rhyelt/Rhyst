@@ -355,10 +355,36 @@ define: probe, path;
   return: there
 end:
 
-define: load_file, file, mains;
+// The use: name on a line that starts with use: or u:, or none. The parallel loader looks for these without lexing the file, and checks them against what the parser finds. //
+define: use_name, t;
+  full= starts: t, "use:";
+  short= starts: t, "u:";
+  rest= none;
+  size= len: t;
+  if: full;
+    rest= slice: t, 4, size;
+  elif: short;
+    rest= slice: t, 2, size;
+  end:
+  if: rest == none;
+    return: none;
+  end:
+  cut= split: rest, ";";
+  rest= cut[0];
+  cut= split: rest, "//";
+  rest= cut[0];
+  name= trim: rest;
+  return: name
+end:
+
+// Reads a file and records its lines. Gives [file, source, line offset, lines], or (while SOFT is set) none for a file that can't be read. //
+define: prepare_file, file, scan;
   src= read: file;
   kind= type: src;
   if: kind == "fail";
+    if: SOFT;
+      return: none;
+    end:
     why= text: src;
     why= replace: why, "fail: ", "";
     quit:; "error: " & why |;
@@ -373,17 +399,41 @@ define: load_file, file, mains;
   file_lines= lines_of: src;
   offset= len: LINES;
   n= 0;
+  pre= [];
   for: l, file_lines;
     n= n + 1;
     trimmed= trim: l;
     push: LINES, [file, n, trimmed];
+    if: scan;
+      name= use_name: trimmed;
+      if: name != none;
+        push: pre, name;
+      end:
+    end:
   end:
   push: LINES, [file, n + 1, ""];
-  global FILE= file;
-  global FLINES= file_lines;
-  global OFFSET= offset;
-  tokens= lex: src;
+  return: [file, src, offset, file_lines, pre]
+end:
+
+// Makes a prepared file the one errors are reported against. //
+define: activate, job;
+  global FILE= job[0];
+  global FLINES= job[3];
+  global OFFSET= job[2];
+  return: none
+end:
+
+define: load_file, file, mains;
+  job= prepare_file: file, false;
+  activate: job;
+  tokens= lex: job[1];
   p= parse: tokens;
+  uses= absorb: p, mains;
+  return: uses
+end:
+
+// Takes a parsed file into the program: its functions, structs, enums and top-level code. Gives its use: names. //
+define: absorb, p, mains;
   for: f, p[1];
     push: FUNC_LIST, f;
   end:
@@ -440,6 +490,9 @@ define: load_file, file, mains;
 end:
 
 // Works out which file a use: line names. Gives the path, or none for a built-in library. //
+// While SOFT is set, a use: that can't be resolved gives "!" instead of ending the run: the parallel loader then falls back to the sequential one, which reports errors in order. //
+SOFT= false
+
 define: find_use, u, file;
   // A name with a folder in it, or a .rhy file, is a path. Anything else is looked up in RhystLib. //
   is_rhy= ends: u, ".rhy";
@@ -454,6 +507,9 @@ define: find_use, u, file;
     end:
     there= probe: own;
     if: not there;
+      if: SOFT;
+        return: "!";
+      end:
       quit:; "error: no file " & own & "\n  --> " & file |;
     end:
     return: own;
@@ -484,6 +540,9 @@ define: find_use, u, file;
     end:
     own= mine & lib & ".rhy";
     there= probe: own;
+  end:
+  if: not there and SOFT;
+    return: "!";
   end:
   if: not there;
     hint= "Libraries are .rhh (header) and .rhy (code) files in RhystLib (" & dir & "). Put yours there, or run: rhyst setup";
@@ -579,8 +638,231 @@ define: ensure_lib, name, mains;
   return: none
 end:
 
+// ---- Loading files in parallel ----
+// Runs in a task: takes files from jobs, lexes and parses each, and sends the tree to ch (or the first error, see lex_error). A few
+// workers, not a task per file: more busy tasks than cores would slow the loader down. //
+define: parse_worker, jobs, ch;
+  while: true;
+    j= receive: jobs;
+    if: j == "stop";
+      return: none;
+    end:
+    ctx= [ch, j[0]];
+    tokens= lex_in: j[1], j[2], ctx;
+    p= parse_in: tokens, j[2], ctx;
+    send: ch, ["ok", j[0], p];
+  end:
+  return: none
+end:
+
+// Reads a file, starts the task that parses it and notes it in plan. Gives the use: names found by prescan, or none if the file can't be read. //
+define: schedule, file, group, follow, jobs, plan;
+  job= prepare_file: file, true;
+  if: job == none;
+    return: none;
+  end:
+  id= len: plan;
+  pre= job[4];
+  push: plan, [file, group, follow, job, pre];
+  send: jobs, [id, job[1], job[2]];
+  return: pre
+end:
+
+// Finds every file the program needs, in the order the sequential loader would load them, starting a task for each. Gives false if anything is unclear. //
+define: discover, files, jobs, plan, groups, added;
+  std= find_use: "standard", ENTRY;
+  if: std == "!";
+    return: false;
+  end:
+  if: SEEN[std] == none;
+    SEEN[std]= true;
+    push: added, std;
+    r= schedule: std, 0, false, jobs, plan;
+    if: r == none;
+      return: false;
+    end:
+    impl= code_of_header: std;
+    if: impl != none;
+      SEEN[impl]= true;
+      push: added, impl;
+      r= schedule: impl, 0, false, jobs, plan;
+      if: r == none;
+        return: false;
+      end:
+    end:
+  end:
+  g= 0;
+  for: root, files;
+    g= g + 1;
+    push: groups, [];
+    todo= [root];
+    while: true;
+      left= len: todo;
+      if: left == 0;
+        break;
+      end:
+      file= pop: todo;
+      if: SEEN[file] == none;
+        SEEN[file]= true;
+        push: added, file;
+        pre= schedule: file, g, true, jobs, plan;
+        if: pre == none;
+          return: false;
+        end:
+        impl= code_of_header: file;
+        if: impl != none;
+          push: todo, impl;
+        end:
+        for: raw, pre;
+          pieces= split: raw, ",";
+          for: piece, pieces;
+            u= trim: piece;
+            if: u != "";
+              own= find_use: u, file;
+              if: own == "!";
+                return: false;
+              end:
+              if: own != none;
+                push: todo, own;
+              end:
+            end:
+          end:
+        end:
+      end:
+    end:
+  end:
+  return: true
+end:
+
+// Gives the result of file number i, waiting for its task. Results of other files that arrive first are kept. //
+define: result_of, i, ch, res;
+  while: res[i] == none;
+    m= receive: ch;
+    res[m[1]]= m;
+  end:
+  return: res[i]
+end:
+
+// Loads the program with one task per file. Gives false (having changed nothing) when the sequential loader must do it. //
+define: load_parallel, files;
+  global SOFT= true;
+  mark_lines= len: LINES;
+  mark_man= len: MANIFEST;
+  added= [];
+  ch= channel: |;
+  jobs= channel: |;
+  workers= 3;
+  want= env: "RHYST_JOBS";
+  if: want != none;
+    n= number: want;
+    kind= type: n;
+    if: kind == "int" and n >= 1 and n <= 16;
+      workers= n;
+    end:
+  end:
+  w= 0;
+  while: w < workers;
+    spawn:; parse_worker: jobs, ch |;
+    w= w + 1;
+  end:
+  plan= [];
+  groups= [[]];
+  ok= discover: files, jobs, plan, groups, added;
+  global SOFT= false;
+  n= len: plan;
+  res= [];
+  for: i, 0 to n - 1;
+    push: res, none;
+  end:
+  // Check that the parser found the use: lines the scan found: only then is the order the sequential one. //
+  stop= n;
+  if: ok;
+    i= 0;
+    while: i < n;
+      m= result_of: i, ch, res;
+      if: m[0] == "err";
+        stop= i;
+        break;
+      end:
+      e= plan[i];
+      if: e[2];
+        found= m[2][0];
+        same= found == e[4];
+        if: not same;
+          ok= false;
+          break;
+        end:
+      end:
+      i= i + 1;
+    end:
+  end:
+  // Every file has been parsed (or the run is ending): let the workers finish. //
+  w= 0;
+  while: w < workers;
+    send: jobs, "stop";
+    w= w + 1;
+  end:
+  if: not ok;
+    now_lines= len: LINES;
+    while: now_lines > mark_lines;
+      pop: LINES;
+      now_lines= now_lines - 1;
+    end:
+    now_man= len: MANIFEST;
+    while: now_man > mark_man;
+      pop: MANIFEST;
+      now_man= now_man - 1;
+    end:
+    for: f, added;
+      SEEN[f]= none;
+    end:
+    return: false;
+  end:
+  i= 0;
+  while: i < stop;
+    e= plan[i];
+    m= res[i];
+    activate: e[3];
+    mains= groups[e[1]];
+    uses= absorb: m[2], mains;
+    i= i + 1;
+  end:
+  if: stop < n;
+    e= plan[stop];
+    m= res[stop];
+    activate: e[3];
+    file_error: m[2], m[3];
+  end:
+  g= 1;
+  count= len: groups;
+  while: g < count;
+    mains= groups[g];
+    i= len: mains;
+    while: i > 0;
+      i= i - 1;
+      for: s, mains[i];
+        push: MAIN, s;
+      end:
+    end:
+    g= g + 1;
+  end:
+  return: true
+end:
+
 define: load_program, files;
   global ENTRY= files[0];
+  want_seq= env: "RHYST_SEQ";
+  if: want_seq == none;
+    done= load_parallel: files;
+    if: done;
+      return: none;
+    end:
+  end:
+  load_sequential: files;
+  return: none
+end:
+
+define: load_sequential, files;
   seen= SEEN;
   all_mains= [];
   // standard.rhy is always loaded: len, push, text, type and the rest. //

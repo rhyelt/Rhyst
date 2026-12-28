@@ -3,65 +3,63 @@ use: text.rhl
 use: list.rhl
 use: ./lexer.rhy
 
-TK= []
-I= 0
-ARMS= {}
-ENUMS= {}
+// The parser's state travels in S, so files can be parsed by several tasks at once:
+// S[0] tokens, S[1] position, S[2] match-arm names, S[3] enum names, S[4] the file's line offset, S[5] error context (none: report here, or a task's reply channel and id). //
 
-define: peek_kind;
-  return: TK[I][0]
+define: peek_kind, S;
+  return: S[0][S[1]][0]
 end:
 
-define: peek_value;
-  return: TK[I][1]
+define: peek_value, S;
+  return: S[0][S[1]][1]
 end:
 
-define: cur_line;
-  return: TK[I][2]
+define: cur_line, S;
+  return: S[0][S[1]][2]
 end:
 
-define: perr, m;
-  l= cur_line: |;
-  file_error: l - OFFSET, m;
+define: perr, S, m;
+  l= cur_line: S |;
+  parse_error: S, l - S[4], m;
   return: none
 end:
 
-define: take_token;
-  t= TK[I];
+define: take_token, S;
+  t= S[0][S[1]];
   if: t[0] != "eof";
-    global I= I + 1;
+    S[1]= S[1] + 1;
   end:
   return: t
 end:
 
-define: skip_one;
-  global I= I + 1;
+define: skip_one, S;
+  S[1]= S[1] + 1;
   return: none
 end:
 
-define: eat, o;
-  t= TK[I];
+define: eat, S, o;
+  t= S[0][S[1]];
   if: t[0] == "op" and t[1] == o;
-    global I= I + 1;
+    S[1]= S[1] + 1;
     return: true;
   end:
   return: false
 end:
 
-define: is_op, o;
-  t= TK[I];
+define: is_op, S, o;
+  t= S[0][S[1]];
   return: t[0] == "op" and t[1] == o
 end:
 
-define: newlines;
-  while: TK[I][0] == "newline";
-    global I= I + 1;
+define: newlines, S;
+  while: S[0][S[1]][0] == "newline";
+    S[1]= S[1] + 1;
   end:
   return: none
 end:
 
-define: is_call, name;
-  t= TK[I];
+define: is_call, S, name;
+  t= S[0][S[1]];
   k= t[0];
   if: k == "call" or k == "nest";
     return: t[1] == name;
@@ -69,28 +67,28 @@ define: is_call, name;
   return: false
 end:
 
-define: is_word, name;
-  t= TK[I];
+define: is_word, S, name;
+  t= S[0][S[1]];
   return: t[0] == "word" and t[1] == name
 end:
 
-define: want_word, what;
-  t= TK[I];
+define: want_word, S, what;
+  t= S[0][S[1]];
   if: t[0] != "word";
-    perr:; "expected " & what |;
+    perr:; S, "expected " & what |;
   end:
-  global I= I + 1;
+  S[1]= S[1] + 1;
   return: t[1]
 end:
 
-define: at_arm, in_match;
+define: at_arm, S, in_match;
   if: not in_match;
     return: false;
   end:
-  t= TK[I];
+  t= S[0][S[1]];
   k= t[0];
   if: k == "call" or k == "word";
-    return: ARMS[t[1]] == true;
+    return: S[2][t[1]] == true;
   end:
   return: false
 end:
@@ -126,11 +124,22 @@ define: is_flag, w;
   return: w == "dyn" or w == "stc" or w == "var" or w == "cst"
 end:
 
+// Reports a parse error: directly, or (in a task) by sending it to the loader and waiting there. //
+define: parse_error, S, l, m;
+  lex_error: S[5], l, m;
+  return: none
+end:
+
 define: parse, tokens;
-  global TK= tokens;
-  global I= 0;
-  global ARMS= {ok: true, fail: true, some: true, none: true};
-  global ENUMS= {};
+  ctx= [none, FILE, FLINES, JSON_MODE];
+  p= parse_in: tokens, OFFSET, ctx;
+  return: p
+end:
+
+define: parse_in, tokens, offset, ctx;
+  arms= {ok: true, fail: true, some: true, none: true};
+  enums= {};
+  S= [tokens, 0, arms, enums, offset, ctx];
   // Enum and variant names come first: match arms are recognised by name. //
   i= 0;
   count= len: tokens;
@@ -139,7 +148,7 @@ define: parse, tokens;
     if: t[0] == "call" and t[1] == "enum";
       nx= tokens[i + 1];
       if: nx[0] == "word";
-        ENUMS[nx[1]]= true;
+        enums[nx[1]]= true;
       end:
       i= i + 2;
       while: true;
@@ -154,7 +163,7 @@ define: parse, tokens;
         if: k != "call" and k != "word";
           break;
         end:
-        ARMS[t[1]]= true;
+        arms[t[1]]= true;
         while: true;
           t= tokens[i];
           if: t[0] == "newline" or t[0] == "eof";
@@ -174,23 +183,23 @@ define: parse, tokens;
       i= i + 1;
     end:
   end:
-  p= program: |;
+  p= program: S |;
   return: p
 end:
 
-define: header_end;
-  semi= eat: ";";
+define: header_end, S;
+  semi= eat: S, ";";
   if: not semi;
-    k= peek_kind: |;
+    k= peek_kind: S |;
     if: k != "newline";
-      perr: "expected ; or a new line after this header";
+      perr: S, "expected ; or a new line after this header";
     end:
   end:
   return: none
 end:
 
 // Gives [uses, funcs, structs, enums, main]. //
-define: program;
+define: program, S;
   uses= [];
   funcs= [];
   structs= [];
@@ -198,107 +207,107 @@ define: program;
   main= [];
   while: true;
     while: true;
-      k= peek_kind: |;
-      v= peek_value: |;
+      k= peek_kind: S |;
+      v= peek_value: S |;
       if: k == "newline" or k == "op" and v == ";";
-        skip_one: |;
+        skip_one: S |;
       else;
         break;
       end:
     end:
-    line= cur_line: |;
-    k= peek_kind: |;
-    v= peek_value: |;
+    line= cur_line: S |;
+    k= peek_kind: S |;
+    v= peek_value: S |;
     if: k == "eof";
       return: [uses, funcs, structs, enums, main];
     elif: k == "call" and v == "end";
-      skip_one: |;
+      skip_one: S |;
     elif: k == "call" and v == "use";
-      skip_one: |;
-      t= take_token: |;
+      skip_one: S |;
+      t= take_token: S |;
       if: t[0] == "str";
         push: uses, t[1];
       end:
     elif: k == "call" and v == "define";
-      skip_one: |;
-      t= take_token: |;
+      skip_one: S |;
+      t= take_token: S |;
       if: t[0] != "word";
-        perr: "expected a function name after define:";
+        perr: S, "expected a function name after define:";
       end:
       name= t[1];
       params= [];
       while: true;
-        more= eat: ",";
+        more= eat: S, ",";
         if: not more;
           break;
         end:
-        newlines: |;
-        w= want_word: "a parameter name";
+        newlines: S |;
+        w= want_word: S, "a parameter name";
         push: params, w;
       end:
-      header_end: |;
-      b= body: false;
+      header_end: S |;
+      b= body: S, false;
       push: funcs, [name, params, b[0], line];
     elif: k == "call" and v == "struct";
-      skip_one: |;
-      name= want_word: "a struct name";
-      header_end: |;
-      b= body: false;
+      skip_one: S |;
+      name= want_word: S, "a struct name";
+      header_end: S |;
+      b= body: S, false;
       fields= [];
       for: s, b[0];
         if: s[0] != "assign";
-          file_error: s[1] - OFFSET, "a struct can only contain fields like name= value";
+          parse_error: S, s[1] - S[4], "a struct can only contain fields like name= value";
         end:
         push: fields, [s[2], s[4]];
       end:
       push: structs, [name, fields];
     elif: k == "call" and v == "enum";
-      skip_one: |;
-      name= want_word: "an enum name";
-      header_end: |;
+      skip_one: S |;
+      name= want_word: S, "an enum name";
+      header_end: S |;
       variants= [];
       while: true;
-        newlines: |;
-        t= take_token: |;
+        newlines: S |;
+        t= take_token: S |;
         if: t[0] == "call" and t[1] == "end";
           break;
         elif: t[0] == "word";
           push: variants, [t[1], []];
         elif: t[0] == "call";
-          first= want_word: "a field name";
+          first= want_word: S, "a field name";
           f= [first];
           while: true;
-            more= eat: ",";
+            more= eat: S, ",";
             if: not more;
               break;
             end:
-            w= want_word: "a field name";
+            w= want_word: S, "a field name";
             push: f, w;
           end:
           push: variants, [t[1], f];
         else;
-          perr: "expected a variant name";
+          perr: S, "expected a variant name";
         end:
-        semi= eat: ";";
+        semi= eat: S, ";";
         if: not semi;
-          newlines: |;
-          closing= is_call: "end";
+          newlines: S |;
+          closing= is_call: S, "end";
           if: closing;
-            skip_one: |;
+            skip_one: S |;
           end:
           break;
         end:
       end:
       push: enums, [name, variants];
     else;
-      r= stmt: |;
+      r= stmt: S |;
       push: main, r[0];
       if: r[1] == none;
-        k= peek_kind: |;
-        semi= is_op: ";";
+        k= peek_kind: S |;
+        semi= is_op: S, ";";
         fine= k == "newline" or k == "eof" or k == "call" or k == "nest" or semi;
         if: not fine;
-          perr: "unexpected text after this statement";
+          perr: S, "unexpected text after this statement";
         end:
       end:
     end:
@@ -307,51 +316,51 @@ define: program;
 end:
 
 // Parses a block body. Gives [statements, whether end: closed it]. //
-define: body, in_match;
-  newlines: |;
-  opens= is_call: "run";
+define: body, S, in_match;
+  newlines: S |;
+  opens= is_call: S, "run";
   if: opens;
-    skip_one: |;
-    newlines: |;
+    skip_one: S |;
+    newlines: S |;
   end:
   out= [];
   while: true;
-    closing= is_call: "end";
+    closing= is_call: S, "end";
     if: closing;
-      skip_one: |;
+      skip_one: S |;
       return: [out, true];
     end:
-    k= peek_kind: |;
-    a= is_call: "elif";
-    b= is_word: "else";
-    c= at_arm: in_match;
+    k= peek_kind: S |;
+    a= is_call: S, "elif";
+    b= is_word: S, "else";
+    c= at_arm: S, in_match;
     if: k == "eof" or a or b or c;
       return: [out, false];
     end:
-    r= stmt: |;
+    r= stmt: S |;
     push: out, r[0];
     closed= r[1];
     if: closed == true;
-      eat: ";";
-      newlines: |;
+      eat: S, ";";
+      newlines: S |;
     elif: closed == false;
       return: [out, false];
     else;
-      semi= eat: ";";
-      k= peek_kind: |;
-      closing= is_call: "end";
+      semi= eat: S, ";";
+      k= peek_kind: S |;
+      closing= is_call: S, "end";
       if: semi;
-        newlines: |;
+        newlines: S |;
       elif: k == "newline";
-        newlines: |;
-        closing= is_call: "end";
+        newlines: S |;
+        closing= is_call: S, "end";
         if: closing;
-          skip_one: |;
+          skip_one: S |;
           return: [out, true];
         end:
         return: [out, false];
       elif: k != "eof" and not closing;
-        perr: "expected ; or a new line between statements";
+        perr: S, "expected ; or a new line between statements";
       end:
     end:
   end:
@@ -359,34 +368,34 @@ define: body, in_match;
 end:
 
 // Gives [statement, closed], where closed is none for a statement that is not a block. //
-define: stmt;
-  line= cur_line: |;
-  k= peek_kind: |;
-  v= peek_value: |;
+define: stmt, S;
+  line= cur_line: S |;
+  k= peek_kind: S |;
+  v= peek_value: S |;
   callish= k == "call" or k == "nest";
   if: callish and v == "if";
-    skip_one: |;
+    skip_one: S |;
     arms= [];
     other= [];
-    c= expr: |;
-    header_end: |;
-    b= body: false;
+    c= expr: S |;
+    header_end: S |;
+    b= body: S, false;
     closed= b[1];
     push: arms, [c, b[0]];
     while: not closed;
-      a= is_call: "elif";
-      e= is_word: "else";
+      a= is_call: S, "elif";
+      e= is_word: S, "else";
       if: a;
-        skip_one: |;
-        c= expr: |;
-        header_end: |;
-        b= body: false;
+        skip_one: S |;
+        c= expr: S |;
+        header_end: S |;
+        b= body: S, false;
         push: arms, [c, b[0]];
         closed= b[1];
       elif: e;
-        skip_one: |;
-        eat: ";";
-        b= body: false;
+        skip_one: S |;
+        eat: S, ";";
+        b= body: S, false;
         other= b[0];
         closed= b[1];
         break;
@@ -396,149 +405,149 @@ define: stmt;
     end:
     return: [["if", line, arms, other], closed];
   elif: callish and v == "while";
-    skip_one: |;
-    c= expr: |;
-    header_end: |;
-    b= body: false;
+    skip_one: S |;
+    c= expr: S |;
+    header_end: S |;
+    b= body: S, false;
     return: [["while", line, c, b[0]], b[1]];
   elif: callish and v == "for";
-    skip_one: |;
-    name= want_word: "a loop variable after for:";
-    comma= eat: ",";
+    skip_one: S |;
+    name= want_word: S, "a loop variable after for:";
+    comma= eat: S, ",";
     if: not comma;
-      perr: "expected , after the loop variable, like  for: i, 1 to 10;";
+      perr: S, "expected , after the loop variable, like  for: i, 1 to 10;";
     end:
-    from= expr: |;
+    from= expr: S |;
     upto= none;
-    ranged= is_word: "to";
+    ranged= is_word: S, "to";
     if: ranged;
-      skip_one: |;
-      upto= expr: |;
+      skip_one: S |;
+      upto= expr: S |;
     end:
-    header_end: |;
-    b= body: false;
+    header_end: S |;
+    b= body: S, false;
     return: [["for", line, name, from, upto, b[0]], b[1]];
   elif: callish and v == "run";
-    skip_one: |;
+    skip_one: S |;
     if: k == "call";
-      newlines: |;
+      newlines: S |;
     end:
-    b= body: false;
+    b= body: S, false;
     return: [["block", line, b[0]], b[1]];
   elif: callish and v == "match";
-    skip_one: |;
-    subject= expr: |;
-    header_end: |;
-    newlines: |;
+    skip_one: S |;
+    subject= expr: S |;
+    header_end: S |;
+    newlines: S |;
     arms= [];
     closed= false;
     while: true;
-      here= at_arm: true;
+      here= at_arm: S, true;
       if: closed or not here;
         break;
       end:
-      al= cur_line: |;
-      t= take_token: |;
+      al= cur_line: S |;
+      t= take_token: S |;
       binds= [];
       if: t[0] == "call";
-        first= want_word: "a name to bind";
+        first= want_word: S, "a name to bind";
         push: binds, first;
         while: true;
-          more= eat: ",";
+          more= eat: S, ",";
           if: not more;
             break;
           end:
-          w= want_word: "a name to bind";
+          w= want_word: S, "a name to bind";
           push: binds, w;
         end:
       end:
-      header_end: |;
-      b= body: true;
+      header_end: S |;
+      b= body: S, true;
       closed= b[1];
       push: arms, [t[1], binds, b[0], al];
     end:
     count= len: arms;
     if: count == 0;
-      perr: "match: needs at least one arm, like  ok: value;";
+      perr: S, "match: needs at least one arm, like  ok: value;";
     end:
     return: [["match", line, subject, arms], closed];
   elif: k == "word" and v == "break";
-    skip_one: |;
+    skip_one: S |;
     return: [["break", line], none];
   elif: k == "word" and v == "continue";
-    skip_one: |;
+    skip_one: S |;
     return: [["continue", line], none];
   elif: callish and v == "return";
-    t= take_token: |;
-    a= call_args:; t[0] == "nest" |;
+    t= take_token: S |;
+    a= call_args:; S, t[0] == "nest" |;
     count= len: a;
     if: count == 0;
       return: [["return", line, none], none];
     end:
     if: count != 1;
-      perr: "return: takes one value";
+      perr: S, "return: takes one value";
     end:
     return: [["return", line, a[0]], none];
   elif: k == "word" and v == "global";
-    skip_one: |;
-    t= take_token: |;
+    skip_one: S |;
+    t= take_token: S |;
     if: t[0] != "assign";
-      perr: "expected a variable after global, like  global x= 5";
+      perr: S, "expected a variable after global, like  global x= 5";
     end:
-    s= assignment: t[1], true, line;
+    s= assignment: S, t[1], true, line;
     return: [s, none];
   elif: k == "assign";
-    skip_one: |;
-    s= assignment: v, false, line;
+    skip_one: S |;
+    s= assignment: S, v, false, line;
     return: [s, none];
   end:
-  save= I;
+  save= S[1];
   if: k == "word";
-    skip_one: |;
+    skip_one: S |;
     target= ["var", v, line];
     while: true;
-      dot= eat: ".";
+      dot= eat: S, ".";
       if: not dot;
         break;
       end:
-      t= take_token: |;
+      t= take_token: S |;
       if: t[0] == "word";
         target= ["field", target, t[1]];
       elif: t[0] == "assign";
-        value= expr: |;
+        value= expr: S |;
         return: [["set", line, ["field", target, t[1]], value], none];
       else;
         break;
       end:
     end:
-    global I= save;
+    S[1]= save;
   end:
-  e= expr: |;
-  eq= eat: "=";
+  e= expr: S |;
+  eq= eat: S, "=";
   if: eq;
     if: e[0] != "index" and e[0] != "field";
-      perr: "= must be attached to the variable name, like  x= 5";
+      perr: S, "= must be attached to the variable name, like  x= 5";
     end:
-    value= expr: |;
+    value= expr: S |;
     return: [["set", line, e, value], none];
   end:
   return: [["expr", line, e], none]
 end:
 
-define: assignment, name, is_global, line;
+define: assignment, S, name, is_global, line;
   reserved= is_flag: name;
   if: reserved;
-    perr:; "'" & name & "' is reserved" |;
+    perr:; S, "'" & name & "' is reserved" |;
   end:
-  value= expr: |;
+  value= expr: S |;
   is_stc= none;
   is_cst= none;
   while: true;
-    more= eat: ",";
+    more= eat: S, ",";
     if: not more;
       break;
     end:
-    w= want_word: "dyn, stc, var or cst";
+    w= want_word: S, "dyn, stc, var or cst";
     if: w == "dyn";
       is_stc= false;
     elif: w == "stc";
@@ -548,13 +557,13 @@ define: assignment, name, is_global, line;
     elif: w == "cst";
       is_cst= true;
     else;
-      perr:; "'" & w & "' is not a flag, use dyn, stc, var or cst" |;
+      perr:; S, "'" & w & "' is not a flag, use dyn, stc, var or cst" |;
     end:
   end:
   return: ["assign", line, name, is_global, value, is_stc, is_cst]
 end:
 
-define: has_call, e;
+define: has_call, S, e;
   k= e[0];
   if: k == "call";
     return: true;
@@ -564,83 +573,83 @@ define: has_call, e;
       items= e[3];
     end:
     for: x, items;
-      y= has_call: x;
+      y= has_call: S, x;
       if: y;
         return: true;
       end:
     end:
   elif: k == "map";
     for: pair, e[1];
-      y= has_call: pair[1];
+      y= has_call: S, pair[1];
       if: y;
         return: true;
       end:
     end:
   elif: k == "index";
-    y= has_call: e[1];
+    y= has_call: S, e[1];
     if: y;
       return: true;
     end:
-    y= has_call: e[2];
+    y= has_call: S, e[2];
     return: y;
   elif: k == "bin";
-    y= has_call: e[2];
+    y= has_call: S, e[2];
     if: y;
       return: true;
     end:
-    y= has_call: e[3];
+    y= has_call: S, e[3];
     return: y;
   elif: k == "field" or k == "not" or k == "neg";
-    y= has_call: e[1];
+    y= has_call: S, e[1];
     return: y;
   end:
   return: false
 end:
 
-define: call_args, nest;
+define: call_args, S, nest;
   a= [];
-  t= TK[I];
+  t= S[0][S[1]];
   if: t[0] == "newline" or t[0] == "eof";
     return: a;
   end:
   if: t[0] == "op";
     o= t[1];
     if: o == ";" or o == "|" or o == "]" or o == "}";
-      eat: "|";
+      eat: S, "|";
       return: a;
     end:
   end:
   while: true;
-    line= cur_line: |;
-    e= expr: |;
+    line= cur_line: S |;
+    e= expr: S |;
     // A call inside the parameters (p: add: 1, 2) takes everything after it: it is the last parameter. //
     push: a, e;
     flag_next= false;
-    count= len: TK;
-    if: I + 1 < count;
-      nx= TK[I + 1];
+    count= len: S[0];
+    if: S[1] + 1 < count;
+      nx= S[0][S[1] + 1];
       if: nx[0] == "word";
         flag_next= is_flag: nx[1];
       end:
     end:
-    comma= is_op: ",";
+    comma= is_op: S, ",";
     if: comma and not flag_next;
-      skip_one: |;
-      newlines: |;
+      skip_one: S |;
+      newlines: S |;
     else;
       break;
     end:
   end:
-  eat: "|";
+  eat: S, "|";
   return: a
 end:
 
-define: expr;
-  e= bin: 0;
+define: expr, S;
+  e= bin: S, 0;
   return: e
 end:
 
-define: precedence, t;
+define: precedence, S, t;
   k= t[0];
   v= t[1];
   if: k == "word";
@@ -663,82 +672,82 @@ define: precedence, t;
   return: 0
 end:
 
-define: bin, least;
-  l= unary: |;
+define: bin, S, least;
+  l= unary: S |;
   while: true;
-    t= TK[I];
-    p= precedence: t;
+    t= S[0][S[1]];
+    p= precedence: S, t;
     if: p == 0 or p < least;
       return: l;
     end:
-    skip_one: |;
-    r= bin: p + 1;
+    skip_one: S |;
+    r= bin: S, p + 1;
     l= ["bin", t[1], l, r];
   end:
   return: none
 end:
 
-define: unary;
-  a= is_word: "not";
-  t= TK[I];
+define: unary, S;
+  a= is_word: S, "not";
+  t= S[0][S[1]];
   b= t[0] == "call" and t[1] == "not";
   if: a or b;
-    skip_one: |;
-    x= bin: 3;
+    skip_one: S |;
+    x= bin: S, 3;
     return: ["not", x];
   end:
-  minus= eat: "-";
+  minus= eat: S, "-";
   if: minus;
-    x= unary: |;
+    x= unary: S |;
     return: ["neg", x];
   end:
-  e= primary: |;
+  e= primary: S |;
   while: true;
-    sq= eat: "[";
+    sq= eat: S, "[";
     if: sq;
-      at_index= expr: |;
-      closed= eat: "]";
+      at_index= expr: S |;
+      closed= eat: S, "]";
       if: not closed;
-        perr: "expected ]";
+        perr: S, "expected ]";
       end:
       e= ["index", e, at_index];
     else;
-      dot= eat: ".";
+      dot= eat: S, ".";
       if: not dot;
         return: e;
       end:
-      f= want_word: "a field name after .";
+      f= want_word: S, "a field name after .";
       e= ["field", e, f];
     end:
   end:
   return: none
 end:
 
-define: primary;
-  line= cur_line: |;
-  t= TK[I];
+define: primary, S;
+  line= cur_line: S |;
+  t= S[0][S[1]];
   k= t[0];
   v= t[1];
   if: k == "int" or k == "dec" or k == "str";
-    skip_one: |;
+    skip_one: S |;
     return: [k, v];
   elif: k == "call" or k == "nest";
-    skip_one: |;
-    a= call_args:; k == "nest" |;
+    skip_one: S |;
+    a= call_args:; S, k == "nest" |;
     return: ["call", v, a, line];
   elif: k == "word";
-    skip_one: |;
-    if: ENUMS[v] == true;
-      dot= eat: ".";
+    skip_one: S |;
+    if: S[3][v] == true;
+      dot= eat: S, ".";
       if: dot;
-        n= take_token: |;
+        n= take_token: S |;
         if: n[0] == "word";
           return: ["variant", v, n[1], [], line];
         elif: n[0] == "call" or n[0] == "nest";
-          a= call_args:; n[0] == "nest" |;
+          a= call_args:; S, n[0] == "nest" |;
           return: ["variant", v, n[1], a, line];
         end:
-        perr: "expected a variant name after .";
+        perr: S, "expected a variant name after .";
       end:
     end:
     if: v == "true";
@@ -750,52 +759,52 @@ define: primary;
     end:
     return: ["var", v, line];
   elif: k == "assign";
-    perr:; "'" & v & "=' assigns a variable and can't be used as a value. To compare, write " & v & " ==" |;
+    perr:; S, "'" & v & "=' assigns a variable and can't be used as a value. To compare, write " & v & " ==" |;
   elif: k == "op" and v == "[";
-    skip_one: |;
+    skip_one: S |;
     items= [];
     while: true;
-      done= eat: "]";
+      done= eat: S, "]";
       if: done;
         break;
       end:
-      x= expr: |;
+      x= expr: S |;
       push: items, x;
-      comma= eat: ",";
-      shut= is_op: "]";
+      comma= eat: S, ",";
+      shut= is_op: S, "]";
       if: not comma and not shut;
-        perr: "expected , or ] in this list";
+        perr: S, "expected , or ] in this list";
       end:
     end:
     return: ["list", items];
   elif: k == "op" and v == "{";
-    skip_one: |;
+    skip_one: S |;
     items= [];
     while: true;
-      done= eat: "}";
+      done= eat: S, "}";
       if: done;
         break;
       end:
-      kt= take_token: |;
+      kt= take_token: S |;
       if: kt[0] != "call" and kt[0] != "str";
-        perr: "expected a key like  name: value";
+        perr: S, "expected a key like  name: value";
       end:
       if: kt[0] == "str";
-        perr: "write map keys as  name: value";
+        perr: S, "write map keys as  name: value";
       end:
-      x= expr: |;
+      x= expr: S |;
       push: items, [kt[1], x];
-      comma= eat: ",";
-      shut= is_op: "}";
+      comma= eat: S, ",";
+      shut= is_op: S, "}";
       if: not comma and not shut;
-        perr: "expected , or } in this map";
+        perr: S, "expected , or } in this map";
       end:
     end:
     return: ["map", items];
   elif: k == "newline" or k == "eof";
-    perr: "expected a value before the end of the line";
+    perr: S, "expected a value before the end of the line";
   end:
   d= describe: t;
-  perr:; "expected a value, found " & d |;
+  perr:; S, "expected a value, found " & d |;
   return: none
 end:

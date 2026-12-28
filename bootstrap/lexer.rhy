@@ -2,10 +2,11 @@
 use: text.rhl
 use: system.rhl
 use: console.rhl
+use: time.rhl
 
 // Short spellings. Words that start a statement (or follow a name= ) may be written short. //
-SHORT= {mt: "match", st: "struct", en: "enum", u: "use", t: "try", x: "fail", sp: "spawn", q: "requires"}
-BARE= {bk: "break", ct: "continue"}
+SHORT= {mt: "match", st: "struct", en: "enum", u: "use", t: "try", x: "fail", sp: "spawn", q: "requires"}, cst
+BARE= {bk: "break", ct: "continue"}, cst
 
 FILE= ""
 FLINES= []
@@ -66,7 +67,12 @@ end:
 
 // Prints an error: the usual text, or JSON. composed is "error: message" then optionally a newline, "  --> file:line", a newline and "   |  source". //
 define: report, composed;
-  if: not JSON_MODE;
+  report_with: composed, JSON_MODE;
+  return: none
+end:
+
+define: report_with, composed, json;
+  if: not json;
     error: composed;
     return: none;
   end:
@@ -113,28 +119,32 @@ define: report, composed;
 end:
 
 define: file_error, l, m;
+  file_error_with: FILE, FLINES, JSON_MODE, l, m;
+  return: none
+end:
+
+// Prints a file's error and ends the run. Everything it needs is passed in, so a task can use it too. //
+define: file_error_with, file, flines, json, l, m;
   t= "";
-  count= len: FLINES;
+  count= len: flines;
   k= l - 1;
   if: k < 0;
     k= 0;
   end:
   if: k < count;
-    t= trim: FLINES[k];
+    t= trim: flines[k];
   end:
-  report:; "error: " & m & "\n  --> " & FILE & ":" & l & "\n   |  " & t |;
+  composed= "error: " & m & "\n  --> " & file & ":" & l & "\n   |  " & t;
+  report_with: composed, json;
   exit: 1;
   return: none
 end:
 
-// What each byte starts: 1 new line, 2 blank, 3 slash, 4 quote, 5 digit, 6 word (letters, _ and anything past ASCII). //
-CLASS= []
-OPS= []
-SIGILS= []
-DIGITS= "0123456789"
-WORDS= "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_"
+DIGITS= "0123456789", cst
+WORDS= "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_", cst
 
-define: build_tables;
+define: make_class;
+  out= [];
   for: c, 0 to 255;
     k= 0;
     if: c == 10;
@@ -150,24 +160,54 @@ define: build_tables;
     elif: c == 95 or c >= 128 or c >= 65 and c <= 90 or c >= 97 and c <= 122;
       k= 6;
     end:
-    push: CLASS, k;
-    push: OPS, none;
+    push: out, k;
+  end:
+  return: out
+end:
+
+define: make_ops;
+  out= [];
+  for: c, 0 to 255;
+    push: out, none;
   end:
   chars= bytes: "+-*/%&<>,;|[]{}.=";
   for: c, chars;
-    OPS[c]= char_of: c;
+    out[c]= char_of: c;
   end:
-  global SIGILS= [];
+  return: out
+end:
+
+define: make_sigils;
+  out= [];
   for: c, 0 to 255;
-    push: SIGILS, none;
+    push: out, none;
   end:
-  SIGILS[64]= ["call", "define"];
-  SIGILS[94]= ["call", "return"];
-  SIGILS[63]= ["call", "if"];
-  SIGILS[35]= ["call", "while"];
-  SIGILS[36]= ["word", "global"];
-  SIGILS[126]= ["call", "end"];
-  SIGILS[33]= ["word", "not"];
+  out[64]= ["call", "define"];
+  out[94]= ["call", "return"];
+  out[63]= ["call", "if"];
+  out[35]= ["call", "while"];
+  out[36]= ["word", "global"];
+  out[126]= ["call", "end"];
+  out[33]= ["word", "not"];
+  return: out
+end:
+
+// What each byte starts: 1 new line, 2 blank, 3 slash, 4 quote, 5 digit, 6 word (letters, _ and anything past ASCII). Read-only, so tasks can share them. //
+CLASS= make_class: |, cst
+OPS= make_ops: |, cst
+SIGILS= make_sigils: |, cst
+
+// Reports an error found while lexing or parsing. ctx is [none, file, lines of the file, json] to report it here, or [channel, id]
+// inside a task: the task sends ["err", id, line, message] to the loader (which reports the first error in load order) and waits. //
+define: lex_error, ctx, l, m;
+  if: ctx[0] == none;
+    file_error_with: ctx[1], ctx[2], ctx[3], l, m;
+    return: none;
+  end:
+  send: ctx[0], ["err", ctx[1], l, m];
+  while: true;
+    zz: 1000;
+  end:
   return: none
 end:
 
@@ -200,10 +240,10 @@ define: int_fits, s;
 end:
 
 // A string with its escapes resolved. Gives the text and where the closing quote is. //
-define: read_string, b, n, from, line;
+define: read_string, b, n, from, line, ctx;
   j= find_byte: b, from, "\"\\\n";
   if: j >= n or b[j] == 10;
-    file_error: line, "this text is missing its closing \"";
+    lex_error: ctx, line, "this text is missing its closing \"";
   end:
   if: b[j] == 34;
     s= text_of: b, from, j;
@@ -214,14 +254,14 @@ define: read_string, b, n, from, line;
   while: true;
     j= find_byte: b, start, "\"\\\n";
     if: j >= n or b[j] == 10;
-      file_error: line, "this text is missing its closing \"";
+      lex_error: ctx, line, "this text is missing its closing \"";
     end:
     add_bytes:; buf, slice_bytes: b, start, j |;
     if: b[j] == 34;
       break;
     end:
     if: j + 1 >= n;
-      file_error: line, "this text is missing its closing \"";
+      lex_error: ctx, line, "this text is missing its closing \"";
     end:
     e= b[j + 1];
     if: e == 110;
@@ -239,6 +279,12 @@ define: read_string, b, n, from, line;
 end:
 
 define: lex, src;
+  ctx= [none, FILE, FLINES, JSON_MODE];
+  out= lex_in: src, OFFSET, ctx;
+  return: out
+end:
+
+define: lex_in, src, off, ctx;
   b= bytes: src;
   n= len: b;
   i= 0;
@@ -296,18 +342,18 @@ define: lex, src;
           end:
           name= text_of: b, start, j;
           name= trim: name;
-          push: out, ["call", w, line + OFFSET];
-          push: out, ["str", name, line + OFFSET];
+          push: out, ["call", w, line + off];
+          push: out, ["str", name, line + off];
           i= j;
         elif: y == 59;
           i= j + 2;
-          push: out, ["nest", w, line + OFFSET];
+          push: out, ["nest", w, line + off];
         else;
-          push: out, ["call", w, line + OFFSET];
+          push: out, ["call", w, line + off];
         end:
       elif: x == 61 and y != 61;
         i= j + 1;
-        push: out, ["assign", w, line + OFFSET];
+        push: out, ["assign", w, line + off];
       else;
         // bk and ct are the only bare short words, and they start with b or c. //
         if: c == 98 or c == 99;
@@ -316,7 +362,7 @@ define: lex, src;
             w= bare;
           end:
         end:
-        push: out, ["word", w, line + OFFSET];
+        push: out, ["word", w, line + off];
       end:
     elif: k == 2;
       i= skip_bytes: b, i, " \t\r";
@@ -324,22 +370,22 @@ define: lex, src;
       line= line + 1;
       i= i + 1;
       if: depth == 0;
-        push: out, ["newline", "", line - 1 + OFFSET];
+        push: out, ["newline", "", line - 1 + off];
       end:
     elif: k == 5;
       j= skip_bytes: b, i, DIGITS;
       if: j + 1 < n and b[j] == 46 and CLASS[b[j + 1]] == 5;
         j= skip_bytes: b, j + 1, DIGITS;
         s= text_of: b, i, j;
-        push: out, ["dec", s, line + OFFSET];
+        push: out, ["dec", s, line + off];
       else;
         s= text_of: b, i, j;
         fits= int_fits: s;
         if: not fits;
-          file_error:; line, s & " is too big for an int" |;
+          lex_error:; ctx, line, s & " is too big for an int" |;
         end:
         v= number: s;
-        push: out, ["int", v, line + OFFSET];
+        push: out, ["int", v, line + off];
       end:
       i= j;
     elif: k == 3 and i + 1 < n and b[i + 1] == 47;
@@ -362,8 +408,8 @@ define: lex, src;
         j= j + 1;
       end:
     elif: k == 4;
-      r= read_string: b, n, i + 1, line;
-      push: out, ["str", r[0], line + OFFSET];
+      r= read_string: b, n, i + 1, line, ctx;
+      push: out, ["str", r[0], line + off];
       i= r[1] + 1;
     else;
       o= OPS[c];
@@ -376,12 +422,12 @@ define: lex, src;
         sigil= none;
       end:
       if: c == 46 and next == 46;
-        push: out, ["word", "to", line + OFFSET];
+        push: out, ["word", "to", line + off];
         i= i + 2;
         continue;
       end:
       if: c == 38 and next == 38;
-        push: out, ["word", "and", line + OFFSET];
+        push: out, ["word", "and", line + off];
         i= i + 2;
         continue;
       end:
@@ -404,7 +450,7 @@ define: lex, src;
           kind= "nest";
           i= i + 1;
         end:
-        push: out, [kind, name, line + OFFSET];
+        push: out, [kind, name, line + off];
         continue;
       end:
       two= false;
@@ -416,7 +462,7 @@ define: lex, src;
         o= o & "=";
       elif: o == none;
         ch= char_of: c;
-        file_error:; line, "unexpected character '" & ch & "'" |;
+        lex_error:; ctx, line, "unexpected character '" & ch & "'" |;
       end:
       size= len: o;
       i= i + size;
@@ -428,12 +474,11 @@ define: lex, src;
           depth= 0;
         end:
       end:
-      push: out, ["op", o, line + OFFSET];
+      push: out, ["op", o, line + off];
     end:
   end:
-  push: out, ["newline", "", line + OFFSET];
-  push: out, ["eof", "", line + OFFSET];
+  push: out, ["newline", "", line + off];
+  push: out, ["eof", "", line + off];
   return: out
 end:
 
-build_tables: |

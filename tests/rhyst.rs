@@ -1149,3 +1149,43 @@ fn json_runtime_errors_and_guards() {
     assert_eq!(out, "300000\nfail: repeat: the text would be longer than 1000000000 characters\n");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+// The loader lexes and parses files in parallel; RHYST_SEQ=1 turns that off. Both must give the same program and the same errors.
+#[test]
+fn parallel_loader_matches_sequential() {
+    let (dir, _) = scratch("loader");
+    let w = |n: &str, t: &str| fs::write(dir.join(n), t).unwrap();
+    w("lib.rhy", "define: hi;\n  return: 7\nend:\n");
+    w("l2.rhy", "define: second;\n  return: 8\nend:\n");
+    w("bad.rhy", "define: g;\n  return: (\nend:\n");
+    w("str.rhy", "define: g;\n  return: \"abc\nend:\n");
+    w("ok.rhy", "u: console\nuse: ./lib.rhy\np: hi: |\n");
+    w("oneline.rhy", "u: console\nuse: ./lib.rhy; use: ./l2.rhy\np: hi: |\np: second: |\n");
+    w("late.rhy", "u: console\nx= 1; use: ./lib.rhy\np: hi: |\n");
+    w("both.rhy", "u: console\nuse: ./lib.rhy, ./l2.rhy\np: hi: |\n");
+    w("perr.rhy", "u: console\nuse: ./bad.rhy\np: g: |\n");
+    w("serr.rhy", "u: console\nuse: ./str.rhy\np: g: |\n");
+    w("missing.rhy", "u: console\nuse: ./nope.rhy\np: 1\n");
+    w("comment.rhy", "u: console // use: ./nope.rhy\n// use: ./nope2.rhy\np: 1\n");
+    for f in ["ok", "oneline", "late", "both", "perr", "serr", "missing", "comment"] {
+        for json in [false, true] {
+            let mut results = Vec::new();
+            for seq in [true, false] {
+                let mut c = Command::new(rhyst());
+                c.current_dir(&dir);
+                if json { c.arg("--json"); }
+                c.args(["build", &format!("{f}.rhy"), "-o", "out"]);
+                if seq { c.env("RHYST_SEQ", "1"); }
+                let o = c.output().unwrap();
+                let bin = if o.status.success() { fs::read(dir.join("out")).unwrap() } else { Vec::new() };
+                results.push((o.status.code(), o.stdout, String::from_utf8_lossy(&o.stderr).replace('\r', ""), bin));
+            }
+            assert_eq!(results[0], results[1], "{f} (json {json}) differs between the sequential and the parallel loader");
+        }
+    }
+    let (ok, out, _) = run_in(&dir, None, &["run", "oneline.rhy"]);
+    assert!(ok && out == "7\n8\n", "{out}");
+    let (ok, _, err) = run_in(&dir, None, &["check", "perr.rhy"]);
+    assert!(!ok && err.contains("unexpected character '('") && err.contains("bad.rhy:2"), "{err}");
+    fs::remove_dir_all(&dir).unwrap();
+}
