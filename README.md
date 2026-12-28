@@ -36,6 +36,20 @@ To build it yourself (needs Rust): `git clone https://github.com/rhyelt/Rhyst &&
 Read `RhystLib/READ.md` and `RhystLib/SYNTAX.md` (or run `rhyst libdir`) before writing any Rhyst. Do not guess the syntax. Read the comment at the top of a library
 before using it. Write a `q:` proof for every function. Follow READ.md exactly.
 
+Tools made for agents (all take `--json`; the short guide is `rhyst help --agent`, also `llms.txt`):
+
+| Command | Gives |
+|---|---|
+| `rhyst check --json x.rhy` | errors as JSON: stable `code` (E010...), `line`, `source`, `fix` |
+| `rhyst run --timeout 10 --no-net x.rhy` | runs with a time limit and no network (Linux) |
+| `rhyst symbols x.rhy` | the functions and structs, with parameters and lines |
+| `rhyst doc name` | which library has a function (short names too), usage, argument counts, `did_you_mean` |
+| `rhyst fmt [--check] x.rhy` | the usual layout; refuses to write if the meaning would change |
+| `rhyst test --json [dir]` | results of every `*_test.rhy` (`u: test` gives `check`, `same`, `finish`) |
+| `rhyst mcp` | all of these as MCP tools over stdio: add `rhyst mcp` as a server in your agent |
+
+A call as the last parameter takes the rest of the line: `p: max: 3, 5`.
+
 Message to give your AI agent (Claude Code or any other):
 
 > Rhyst is installed. Before writing any code, read READ.md and SYNTAX.md in the RhystLib folder (`rhyst libdir` prints it), or read them at

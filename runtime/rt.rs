@@ -162,8 +162,13 @@ pub struct Ctx {
     // Small objects live in 256 KB chunks of equal slots, sorted by address. Big ones are mapped on their own.
     chunks: Vec<(usize, usize)>, big: Vec<usize>,
     free: [Vec<usize>; 8], dirty: [Vec<usize>; 8], bump: [usize; 8], bump_end: [usize; 8], since: usize, threshold: usize,
+    // Freed big blocks (8 KB to 1 MB, sizes are powers of two) wait here to be handed out again: no system call, no page faults.
+    pool: [Vec<usize>; 8], pooled: usize,
+    // Big blocks are counted on their own: a program that makes big texts in a loop collects often, but the sizes are scaled with what is alive.
+    big_since: usize, big_limit: usize,
 }
 const CHUNK: usize = 1 << 18;
+const BIG_POOL: usize = 1 << 20;
 fn is_int(v: V) -> bool { v & 1 == 1 }
 fn int(i: i64) -> V { ((i << 1) | 1) as u64 }
 fn un(v: V) -> i64 { (v as i64) >> 1 }
@@ -175,12 +180,12 @@ unsafe fn setw(v: V, i: usize, x: u64) { *(v as *mut u64).add(2 + i) = x }
 impl Ctx {
     unsafe fn new(globals: *mut V, n: usize, top: usize, limit: usize) -> Ctx {
         Ctx { rt: rt as usize, globals, loc: 0, limit, bail: 0, top, nglobals: n, speculating: 0,
-              chunks: Vec::new(), big: Vec::new(), free: Default::default(), dirty: Default::default(), bump: [0; 8], bump_end: [0; 8], since: 0, threshold: 64 << 20 }
+              chunks: Vec::new(), big: Vec::new(), free: Default::default(), dirty: Default::default(), bump: [0; 8], bump_end: [0; 8], since: 0, threshold: 64 << 20, pool: Default::default(), pooled: 0, big_since: 0, big_limit: 32 << 20 }
     }
     unsafe fn alloc(&mut self, k: u64, words: usize) -> V {
         let bytes = ((words + 2) * 8 + 15) & !15;
-        if self.since > self.threshold { self.gc() }
-        let size = if bytes <= 4096 { bytes.next_power_of_two().max(32) } else { (bytes + 4095) & !4095 };
+        if self.since > self.threshold || self.big_since > self.big_limit { self.gc() }
+        let size = if bytes <= 4096 { bytes.next_power_of_two().max(32) } else if bytes <= BIG_POOL { bytes.next_power_of_two() } else { (bytes + 4095) & !4095 };
         self.since += size;
         let mut fresh = false;
         let p = if size <= 4096 {
@@ -206,9 +211,13 @@ impl Ctx {
                 q
             }
         } else {
-            let p = mmap(size);
+            self.big_since += size;
+            let pooled = if size <= BIG_POOL { self.pool[size.trailing_zeros() as usize - 13].pop() } else { None };
+            let p = match pooled {
+                Some(q) => { self.pooled -= size; fresh = false; q }
+                None => { fresh = true; mmap(size) }
+            };
             self.big.push(p);
-            fresh = true;
             p
         };
         // Pages from the system are already zero.
@@ -294,14 +303,19 @@ impl Ctx {
             }
         }
         let mut j = 0;
+        let (pool, pooled) = (&mut self.pool, &mut self.pooled);
         self.big.retain(|&o| {
             let keep = big_marked[j]; j += 1;
             let size = *(o as *const usize).add(1);
-            if keep { live += size } else { sys(11, o, size, 0, 0, 0, 0); }
+            if keep { live += size }
+            else if size <= BIG_POOL && *pooled < (128 << 20) { pool[size.trailing_zeros() as usize - 13].push(o); *pooled += size; }
+            else { sys(11, o, size, 0, 0, 0, 0); }
             keep
         });
         self.since = 0;
+        self.big_since = 0;
         self.threshold = (live * 2).max(64 << 20);
+        self.big_limit = (live * 2).max(32 << 20);
     }
     unsafe fn str(&mut self, s: &str) -> V {
         let v = self.alloc(STR, 1 + (s.len() + 7) / 8);
