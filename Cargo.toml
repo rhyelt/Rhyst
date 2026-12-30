@@ -2,6 +2,6 @@
 # Build the compiler with scripts/build.sh, then run `cargo test --release`.
 [package]
 name = "rhyst-tests"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2021"
 publish = false
